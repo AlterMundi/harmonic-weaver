@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Callable
 
-from .contracts import Calibration, Preset, SessionEvent, SessionState
+from .contracts import FACE_HOME_HZ, Calibration, Preset, SessionEvent, SessionState
 
 
 class RevisionConflict(ValueError):
@@ -116,6 +116,26 @@ class SessionStore:
     def configuration(self):
         with self._lock:
             return self.preset.model_copy(deep=True), self.state.desired_revision, self.prepared
+
+    def face_tuning(self):
+        with self._lock:
+            row = self._db.execute("SELECT payload FROM settings WHERE id='face_tuning'").fetchone()
+            tuning = json.loads(row[0]) if row else {"fundamental_hz": FACE_HOME_HZ, "revision": 0}
+            return {"session_id": self.state.session_id, **tuning}
+
+    def set_face_tuning(self, command):
+        with self._lock:
+            current = self.face_tuning()
+            if command.session_id != current["session_id"] or command.revision != current["revision"]:
+                raise RevisionConflict("Cambió la afinación del espejo.")
+            frequency = round(command.fundamental_hz, 1)
+            if frequency == current["fundamental_hz"]:
+                return current
+            tuning = {"fundamental_hz": frequency, "revision": command.revision + 1}
+            with self._db:
+                self._db.execute("INSERT OR REPLACE INTO settings(id,payload) VALUES ('face_tuning',?)",
+                                 (_json(tuning),))
+            return {**current, **tuning}
 
     def analysis_epoch(self):
         with self._lock:

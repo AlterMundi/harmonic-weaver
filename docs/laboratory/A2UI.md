@@ -63,6 +63,23 @@ HARMOCAP_DIR=../HarMoCAP uv run --no-project --python 3.12 \
   pytest -q tests/test_lab_a2ui_offline.py
 ```
 
+### Verify the independent Three.js receiver
+
+Use the Proyeccion checkout at
+`7ce9ac75348efa62e14a7f6617400f77e492fbcb` with its dependencies installed.
+Run the Weaver preview above and then, from this worktree, run:
+
+```sh
+PROYECCION_DIR=../proyeccion node scripts/verify-proyeccion-a2ui.mjs
+```
+
+The test loads Proyeccion's own Lit and Three.js renderer, then feeds it the
+live Lab messages. It exercises direct domain writes reflected in both
+renderers, a Three.js control reflected on the web and the reverse.
+The verified round trip went 0.64 → 0.63 → 0.64. The disposable receiver
+host is a test harness for the existing package. It does not bind a Holodeck
+room or qualify cross-host actor grants.
+
 ## Shared resource and direct actions
 
 The Lab session, selected preset, voice ID and tracked source generation give
@@ -156,6 +173,23 @@ The current dependency lock resolves Zod 3.25.76. The npm audit flags
 through the A2UI packages. Upstream support for a patched Zod must be checked
 before accepting untrusted surface documents.
 
+### Shared Rostro frequency
+
+Open `/?mode=face&a2ui=1` and expand **Ajustar el instrumento**. The pane
+follows `WS /api/a2ui/rostro/live`. A situated client can read and change
+the same setting through `GET` and `POST /api/lab/rostro/tuning` using
+`session_id`, `revision` and `fundamental_hz`. The browser action posts to
+`/api/a2ui/rostro/actions` and uses the same revisioned operation. The stored
+value is only the reference frequency for the opted-in instrument, from
+40.4 to 220 Hz. The ordinary `/?mode=face` keeps its local controls.
+
+An active browser trial keeps its effective reference, even when the
+shared frequency changes. After the trial, the tab adopts the latest
+confirmed value. Browser proof used the drawn trial, a direct change from
+55.3 to 60.4 Hz during that trial, and no camera request. Camera, microphone,
+consent, measures, trial notes and exports stay under the local browser's
+control.
+
 ## Coverage so far
 
 - **Weaver:** live configuration and revisioned actions using the existing
@@ -180,13 +214,12 @@ before accepting untrusted surface documents.
   other targets identical and kept the mix sounding offline. Live Shaper
   acknowledgement and applied-block revisions are available as separate
   fields. Listening and real hardware output remain unverified.
-- **Rostro:** tracks and synthesizes within the browser tab. Its tab owns tuning
-  and trial state. At `/?mode=face&a2ui=1`, the A2UI tuning control delegates
-  to the same FaceApp operation as the original control. Chromium confirmed
-  40.4 → 40.5 → 40.4 Hz in both controls. An active trial locks tuning.
-  Camera consent, measurements, trials and the tab's local audio settings
-  remain under FaceApp custody. Cross-host facial tuning and device
-  acceptance still need a receiving design and test.
+- **Rostro:** shares the opted-in instrument's reference frequency between
+  projections and direct clients, independently from body synthesis. A
+  browser trial uses its local captured frequency until completion. The
+  shared state and stale writes were tested across a store restart, and the
+  local trial was exercised in Chromium. Real camera and listening remain
+  unverified.
 - **Spatializer:** the installed engine has a contract-gated OSC snapshot
   (`eaad56d9081d01c4a63646e0055b37b7`). Its A2UI surface reads master and
   mix from the engine state dump, with opt-in writes to those and the twelve
@@ -198,10 +231,12 @@ before accepting untrusted surface documents.
 - **Guitar:** the separate controller owns board settings and power-on motor
   behavior. No motor actions are registered in the A2UI preview.
 
-Proyeccion owns the Three.js renderer. Holodeck owns its integration. Neither
-is an implementation dependency of the Weaver HTTP actions.
+Proyeccion owns the Three.js renderer, and its actual implementation passed
+the Weaver round trip. Holodeck owns the receiving integration. It still
+needs to bind its selected Lab resource and receiving permissions. Neither
+application is a dependency of the Weaver HTTP actions.
 
 The additional frozen-schema suite compared `PerceptionSettings.schema.json`
 to the installed Pydantic's output and failed on that pre-existing baseline
-contract. Both files and the assertion are unchanged from the Legion source
-cut. The focused Lab API, A2UI and rehearsal harness suites passed.
+contract. The affected schema and its PerceptionSettings definition are unchanged
+from the Legion source cut. The focused Lab API, A2UI and rehearsal harness suites passed.

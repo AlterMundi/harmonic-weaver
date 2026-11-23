@@ -1,58 +1,8 @@
 import {useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
-import {LabSurfaceView, processor as createProcessor, type LabSurface} from "./A2uiSurface";
+import {a2uiBase, follow, LabSurfaceView, processor as createProcessor, type LabSurface} from "./A2uiSurface";
 import "./style.css";
 import "./A2uiLab.css";
-
-const api = "/api/a2ui/";
-
-function follow(
-  id: string,
-  processor: ReturnType<typeof createProcessor>,
-  onSurface: (surface: LabSurface) => void,
-  onDisconnected: () => void,
-) {
-  const url = new URL(api + id + "/live", location.href);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  let socket: WebSocket;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let stopped = false;
-  let retryMs = 500;
-  function connect() {
-    socket = new WebSocket(url);
-    let initialized = false;
-    socket.onmessage = (event) => {
-      if (stopped) return;
-      try {
-        if (!initialized && processor.getSurface(id)) {
-          processor.processMessages({version: "1.0", deleteSurface: {surfaceId: id}});
-        }
-        processor.processMessages(JSON.parse(event.data));
-        if (!initialized) {
-          const surface = processor.getSurface(id);
-          if (!surface) throw new Error("Missing surface");
-          initialized = true;
-          retryMs = 500;
-          onSurface(surface);
-        }
-      } catch {
-        socket.close();
-      }
-    };
-    socket.onclose = () => {
-      if (stopped) return;
-      onDisconnected();
-      timer = setTimeout(connect, retryMs);
-      retryMs = Math.min(retryMs * 2, 5000);
-    };
-  }
-  connect();
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
-    socket.close();
-  };
-}
 
 function Lab() {
   const [surface, setSurface] = useState<LabSurface>();
@@ -79,7 +29,7 @@ function Lab() {
         setPending(true);
         statusFor("");
         try {
-          const response = await fetch(api + instrument + "/actions", {
+          const response = await fetch(a2uiBase + instrument + "/actions", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify(message),

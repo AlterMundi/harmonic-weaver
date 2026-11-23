@@ -11,8 +11,6 @@ export function processor(options?: ConstructorParameters<typeof MessageProcesso
   });
 }
 
-export {basicCatalog};
-
 function PlainText({markdown}: {markdown: string}) {
   return <>{markdown}</>;
 }
@@ -23,4 +21,54 @@ export function LabSurfaceView({surface}: {surface: LabSurface}) {
       <A2uiSurface surface={surface} />
     </MarkdownComponentContext.Provider>
   );
+}
+
+export const a2uiBase = "/api/a2ui/";
+
+export function follow(
+  id: string,
+  receiver: ReturnType<typeof processor>,
+  onSurface: (surface: LabSurface) => void,
+  onDisconnected: () => void,
+) {
+  const url = new URL(a2uiBase + id + "/live", location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  let socket: WebSocket;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  let retryMs = 500;
+  function connect() {
+    socket = new WebSocket(url);
+    let initialized = false;
+    socket.onmessage = (event) => {
+      if (stopped) return;
+      try {
+        if (!initialized && receiver.getSurface(id)) {
+          receiver.processMessages({version: "1.0", deleteSurface: {surfaceId: id}});
+        }
+        receiver.processMessages(JSON.parse(event.data));
+        if (!initialized) {
+          const surface = receiver.getSurface(id);
+          if (!surface) throw new Error("Missing surface");
+          initialized = true;
+          retryMs = 500;
+          onSurface(surface);
+        }
+      } catch {
+        socket.close();
+      }
+    };
+    socket.onclose = () => {
+      if (stopped) return;
+      onDisconnected();
+      timer = setTimeout(connect, retryMs);
+      retryMs = Math.min(retryMs * 2, 5000);
+    };
+  }
+  connect();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    socket.close();
+  };
 }

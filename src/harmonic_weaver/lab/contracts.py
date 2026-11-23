@@ -18,6 +18,10 @@ Identifier = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,79}$")]
 Observation = Literal["observed", "held", "missing"]
 
 
+FACE_HOME_HZ = 40.4
+FACE_MAX_HZ = 220.
+
+
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 

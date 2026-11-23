@@ -16,7 +16,7 @@ from pydantic import Field
 from .contracts import Contract, Number, PERSISTED_CONTRACTS, PerceptionSettings, Preset
 from .store import RevisionConflict, SessionStore
 from .a2ui import router as a2ui_router
-from .controls import Command as ControlCommand, apply_control, controls_state
+from .controls import Command as ControlCommand, SetFaceFundamental, apply_control, controls_state
 from ..drivers.spatializer import BeaconStateReader
 from .evaluation.pcm import PCMSettings
 from .evaluation.profiles import EvaluationProfile
@@ -475,6 +475,18 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
             return JSONResponse({"error": "revision_conflict", "detail": str(exc),
                                  "state": controls_state(snapshot())}, status_code=409)
         return controls_state(snapshot())
+
+    @app.get("/api/lab/rostro/tuning")
+    def read_face_tuning():
+        return JSONResponse(session.face_tuning(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/lab/rostro/tuning")
+    def change_face_tuning(body: SetFaceFundamental):
+        try:
+            return session.set_face_tuning(body)
+        except RevisionConflict as exc:
+            return JSONResponse({"error": "revision_conflict", "detail": str(exc),
+                                 "state": session.face_tuning()}, status_code=409)
 
     def output_request(body=None):
         import httpx

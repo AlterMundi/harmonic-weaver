@@ -284,3 +284,43 @@ def test_direct_actor_and_projection_operate_on_the_same_lab(tmp_path):
             projected = action(client, "setVoiceGain", "apply_gain_2", update["revision"], voice=2, gain=0.79)
             assert projected.status_code == 200
             assert client.get("/api/lab/controls").json()["voices"][1]["gain"] == 0.79
+
+
+def test_face_tuning_is_shared_without_exposing_face_data(tmp_path):
+    def a2ui_tune(client, initial, hz, source="apply_tuning"):
+        return client.post("/api/a2ui/rostro/actions", json={
+            "version": "1.0",
+            "action": {
+                "name": "setFaceFundamental", "surfaceId": "rostro", "sourceComponentId": source,
+                "timestamp": "2026-11-23T00:00:00Z",
+                "context": {"sessionId": initial["sessionId"], "revision": initial["revision"],
+                            "fundamentalHz": hz},
+            },
+        })
+
+    endpoint = "/api/lab/rostro/tuning"
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        with client.websocket_connect("ws://127.0.0.1/api/a2ui/rostro/live") as face:
+            state = face.receive_json()[0]["createSurface"]["dataModel"]
+            assert state["fundamentalHz"] == 40.4
+            assert set(state) == {"sessionId", "revision", "fundamentalHz", "draftHz"}
+            before = client.get("/api/lab/controls").json()
+            assert client.post(endpoint, json={
+                "session_id": state["sessionId"], "revision": 0, "fundamental_hz": 55.2,
+            }).status_code == 200
+            changed = face.receive_json()[0]["updateDataModel"]["value"]
+            assert changed["fundamentalHz"] == 55.2
+            assert a2ui_tune(client, state, 45.2).status_code == 409
+            assert a2ui_tune(client, changed, 45.2, "reset_tuning").status_code == 422
+            assert a2ui_tune(client, changed, 46.3).status_code == 200
+            assert face.receive_json()[0]["updateDataModel"]["value"]["fundamentalHz"] == 46.3
+            tuning = client.get(endpoint).json()
+            assert tuning["fundamental_hz"] == 46.3
+            assert set(tuning) == {"session_id", "revision", "fundamental_hz"}
+            assert client.get("/api/lab/controls").json() == before
+
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        restored = client.get(endpoint).json()
+        assert restored["fundamental_hz"] == 46.3 and restored["revision"] == 2
+        assert restored["session_id"] != tuning["session_id"]
+        assert client.post(endpoint, json=tuning).status_code == 409

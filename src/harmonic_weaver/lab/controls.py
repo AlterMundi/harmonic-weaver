@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from .contracts import Contract, Number, Preset
+from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number, Preset
 from .store import RevisionConflict, SessionStore
 
 
@@ -36,6 +36,11 @@ class SetVideoPlaying(SessionTarget):
     generation: str = Field(min_length=1, max_length=128)
     epoch: int = Field(ge=0)
     playing: bool
+
+
+class SetFaceFundamental(RevisionTarget):
+    action: Literal["setFaceFundamental"] = "setFaceFundamental"
+    fundamental_hz: Number = Field(ge=FACE_HOME_HZ, le=FACE_MAX_HZ)
 
 
 Command = Annotated[SetMaster | SetVoiceGain | History | SetVideoPlaying, Field(discriminator="action")]

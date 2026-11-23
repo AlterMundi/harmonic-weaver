@@ -8,8 +8,11 @@ from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, Field
 
 from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS
-from .contracts import Contract, Number
-from .controls import History, SetMaster, SetVideoPlaying, SetVoiceGain, apply_control, controls_state
+from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
+from .controls import (
+    History, SetFaceFundamental, SetMaster, SetVideoPlaying, SetVoiceGain,
+    apply_control, controls_state,
+)
 from .store import RevisionConflict, SessionStore
 
 CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
@@ -47,6 +50,28 @@ class Action(Contract):
 class ActionEnvelope(Contract):
     version: Literal["1.0"]
     action: Action
+
+
+class FaceContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0)
+    fundamentalHz: Number = Field(ge=FACE_HOME_HZ, le=FACE_MAX_HZ)
+
+
+class FaceAction(Contract):
+    name: Literal["setFaceFundamental"]
+    surfaceId: Literal["rostro"]
+    sourceComponentId: Literal["apply_tuning", "reset_tuning"]
+    timestamp: AwareDatetime = Field(strict=False)
+    context: FaceContext
+    userMessage: str | None = None
+    catalogId: str | None = None
+    metadata: dict | None = None
+
+
+class FaceEnvelope(Contract):
+    version: Literal["1.0"]
+    action: FaceAction
 
 
 class SpatializerContext(Contract):
@@ -227,6 +252,20 @@ def domain_command(action: Action):
     return History(**target, action=action.name)
 
 
+def face_surface(tuning):
+    data = {"sessionId": tuning["session_id"], "revision": tuning["revision"],
+            "fundamentalHz": tuning["fundamental_hz"], "draftHz": tuning["fundamental_hz"]}
+    components = [
+        {"id": "root", "component": "Column", "children": ["tuning", "apply_tuning", "reset_tuning"]},
+        {"id": "tuning", "component": "Slider", "label": "Fundamental del rostro (Hz)",
+         "min": FACE_HOME_HZ, "max": FACE_MAX_HZ, "steps": round((FACE_MAX_HZ-FACE_HOME_HZ)*10),
+         "value": path("draftHz")},
+        *button("apply_tuning", "Aplicar afinación", "setFaceFundamental", fundamentalHz=path("draftHz")),
+        *button("reset_tuning", "Volver a 40,4 Hz", "setFaceFundamental", fundamentalHz=FACE_HOME_HZ),
+    ]
+    return data, components
+
+
 def spatializer_surface(dump, *, writable):
     values = dump["values"] if dump else {}
     master = values.get("/beacon/master")
@@ -325,6 +364,29 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
     @endpoints.websocket("/weaver/live")
     async def weaver_live(websocket: WebSocket):
         await project(websocket, local_request, SURFACE, lambda: surface(snapshot()), .1)
+
+    @endpoints.get("/rostro")
+    def read_face():
+        return JSONResponse([initial_message("rostro", *face_surface(store.face_tuning()))],
+                            headers={"Cache-Control": "no-store"})
+
+    @endpoints.websocket("/rostro/live")
+    async def live_face(websocket: WebSocket):
+        await project(websocket, local_request, "rostro", lambda: face_surface(store.face_tuning()), .1)
+
+    @endpoints.post("/rostro/actions")
+    def tune_face(envelope: FaceEnvelope):
+        action = envelope.action
+        context = action.context
+        if action.sourceComponentId == "reset_tuning" and context.fundamentalHz != FACE_HOME_HZ:
+            raise ValueError("El restablecimiento usa la afinación de referencia.")
+        try:
+            tuning = store.set_face_tuning(SetFaceFundamental(
+                session_id=context.sessionId, revision=context.revision,
+                fundamental_hz=context.fundamentalHz))
+        except RevisionConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return initial_message("rostro", *face_surface(tuning))
 
     def read_spatializer_surface():
         return spatializer_surface(spatializer.read() if spatializer else None, writable=spatializer_write)

@@ -1,48 +1,83 @@
 import {useEffect, useRef, useState} from "react";
-import {basicCatalog, LabSurfaceView, processor, type LabSurface} from "../A2uiSurface";
-import {FACE_SURFACE, faceDocument, faceTuningAction} from "./tuningSurface";
+import {a2uiBase, follow, LabSurfaceView, processor, type LabSurface} from "../A2uiSurface";
+import {validFundamental} from "./tuning";
 import "../A2uiLab.css";
 
-export default function A2uiTuning({fundamental, recording, change}: {
-  fundamental: number;
+export default function A2uiTuning({recording, change}: {
   recording: boolean;
   change: (hz: number) => boolean;
 }) {
   const [surface, setSurface] = useState<LabSurface>();
-  const [status, setStatus] = useState("");
-  const input = useRef({change, fundamental});
-  input.current = {change, fundamental};
-  const surfaceProcessor = useRef<ReturnType<typeof processor> | null>(null);
+  const [confirmed, setConfirmed] = useState<number>();
+  const [status, setStatus] = useState("Conectando afinación compartida…");
+  const [pending, setPending] = useState(false);
+  const busyTrial = useRef(recording);
+  busyTrial.current = recording;
 
   useEffect(() => {
+    const lifetime = new AbortController();
+    let busy = false;
+    let online = false;
+    let unsubscribe: (() => void) | undefined;
     const current = processor({
       unifiedOutbound: true,
-      outboundListener(message) {
-        if (!("action" in message)) return;
-        const hz = faceTuningAction(message.action);
-        if (hz === undefined) return;
-        if (input.current.change(hz)) setStatus("Afinación aplicada.");
+      async outboundListener(message) {
+        if (!("action" in message) || busy || !online || busyTrial.current) return;
+        busy = true;
+        setPending(true);
+        try {
+          const response = await fetch(a2uiBase + "rostro/actions", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(message),
+            signal: lifetime.signal,
+          });
+          if (response.status === 409) {
+            setStatus("La afinación cambió en otra interfaz.");
+          } else {
+            setStatus(response.ok ? "Afinación aplicada." : "No se pudo aplicar la afinación.");
+          }
+        } catch {
+          if (!lifetime.signal.aborted) setStatus("No se pudo confirmar la afinación.");
+        } finally {
+          busy = false;
+          if (!lifetime.signal.aborted) setPending(false);
+        }
       },
     });
-    current.processMessages(faceDocument(basicCatalog.id, input.current.fundamental));
-    setSurface(current.getSurface(FACE_SURFACE));
-    surfaceProcessor.current = current;
+    const stop = follow("rostro", current, (next) => {
+      online = true;
+      unsubscribe?.();
+      const read = (hz: unknown) => {
+        if (typeof hz === "number" && validFundamental(hz)) setConfirmed(hz);
+      };
+      read(next.dataModel.get("/fundamentalHz"));
+      const subscription = next.dataModel.subscribe("/fundamentalHz", read);
+      unsubscribe = () => subscription.unsubscribe();
+      setSurface(next);
+      setStatus("");
+    }, () => {
+      online = false;
+      unsubscribe?.();
+      unsubscribe = undefined;
+      setSurface(undefined);
+      setStatus("Reconectando afinación compartida…");
+    });
     return () => {
-      surfaceProcessor.current = null;
+      lifetime.abort();
+      unsubscribe?.();
+      stop();
       current.dispose();
     };
   }, []);
 
   useEffect(() => {
-    surfaceProcessor.current?.processMessages({
-      version: "1.0",
-      updateDataModel: {surfaceId: FACE_SURFACE, path: "/fundamentalHz", value: fundamental},
-    });
-  }, [fundamental, recording]);
+    if (!recording && confirmed !== undefined) change(confirmed);
+  }, [recording, confirmed, change]);
 
   return (
     <div className="face-a2ui-tuning">
-      <div inert={recording}>{surface && <LabSurfaceView surface={surface} />}</div>
+      <div inert={recording || pending}>{surface && <LabSurfaceView surface={surface} />}</div>
       <p role="status">{recording ? "Afinación fija durante el ensayo." : status}</p>
     </div>
   );
