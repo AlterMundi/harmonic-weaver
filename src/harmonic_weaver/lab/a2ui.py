@@ -3,12 +3,13 @@ import asyncio
 import math
 from typing import Literal
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, Field
 
-from ..drivers.spatializer import BeaconStateReader
-from .contracts import Contract, Number, Preset
+from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS
+from .contracts import Contract, Number
+from .controls import History, SetMaster, SetVideoPlaying, SetVoiceGain, apply_control, controls_state
 from .store import RevisionConflict, SessionStore
 
 CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
@@ -17,16 +18,27 @@ OPERATIONS = {"apply_master": "setMaster", "undo": "undo", "redo": "redo"}
 
 
 class ActionContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
     revision: int = Field(ge=0, strict=True)
     master: Number | None = Field(default=None, ge=0, le=1)
+    voice: int | None = Field(default=None, ge=1, le=32)
+    gain: Number | None = Field(default=None, ge=0, le=2)
+
+
+class VideoContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    jobId: str = Field(min_length=1, max_length=128)
+    generation: str = Field(min_length=1, max_length=128)
+    epoch: int = Field(ge=0)
+    playing: bool
 
 
 class Action(Contract):
-    name: Literal["setMaster", "undo", "redo"]
+    name: Literal["setMaster", "setVoiceGain", "undo", "redo", "setVideoPlaying"]
     surfaceId: Literal["weaver"]
-    sourceComponentId: Literal["apply_master", "undo", "redo"]
+    sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
-    context: ActionContext
+    context: ActionContext | VideoContext
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -37,15 +49,40 @@ class ActionEnvelope(Contract):
     action: Action
 
 
+class SpatializerContext(Contract):
+    control: str = Field(max_length=6)
+    stream: str = Field(min_length=1, max_length=128)
+    expected: Number
+    target: Number
+
+
+class SpatializerAction(Contract):
+    name: Literal["setSpatializerControl"]
+    surfaceId: Literal["spatializer"]
+    sourceComponentId: str = Field(max_length=24)
+    timestamp: AwareDatetime = Field(strict=False)
+    context: SpatializerContext
+    userMessage: str | None = None
+    catalogId: str | None = None
+    metadata: dict | None = None
+
+
+class SpatializerEnvelope(Contract):
+    version: Literal["1.0"]
+    action: SpatializerAction
+
+
 def path(name):
     return {"@path": f"/{name}"}
 
 
-def button(component_id, label, **context):
+def button(component_id, label, operation=None, *, revision=True, **context):
+    if revision:
+        context = {"sessionId": path("sessionId"), "revision": path("revision"), **context}
     return [
         {"id": component_id, "component": "Button", "child": f"{component_id}_label",
-         "action": {"event": {"name": OPERATIONS[component_id],
-                              "context": {"revision": path("revision"), **context}}}},
+         "action": {"event": {"name": operation or OPERATIONS[component_id],
+                              "context": context}}},
         {"id": f"{component_id}_label", "component": "Text", "text": label},
     ]
 
@@ -74,24 +111,67 @@ def runtime_state(state):
     return body, audio
 
 
+def voice_controls(voices):
+    rows = []
+    components = []
+    data = {}
+    for voice in voices:
+        voice_id = voice["id"]
+        key = f"voice_{voice_id}"
+        slider = f"gain_{voice_id}"
+        apply = f"apply_gain_{voice_id}"
+        rows.append(key)
+        data[key] = {"gain": voice["gain"], "label": f"Ganancia · {voice['label']}"}
+        components.extend([
+            {"id": key, "component": "Column", "children": [slider, apply]},
+            {"id": slider, "component": "Slider", "label": path(f"voices/{key}/label"),
+             "min": 0, "max": 2, "steps": 200, "value": path(f"voices/{key}/gain")},
+            *button(apply, f"Aplicar ganancia · {voice['label']}", "setVoiceGain", voice=voice_id,
+                    gain=path(f"voices/{key}/gain")),
+        ])
+    return data, [{"id": "voice_gains", "component": "Column", "children": rows}, *components]
+
+
+def video_control(video):
+    playing = video["playing"]
+    data = {"jobId": video["job_id"], "generation": video["generation"], "epoch": video["epoch"],
+            "playing": playing, "status": "Video en reproducción" if playing else "Video en pausa"}
+    components = [
+        {"id": "video_transport", "component": "Column", "children": ["video_status", "toggle_video"]},
+        {"id": "video_status", "component": "Text", "text": path("video/status")},
+        *button("toggle_video", "Pausar video" if playing else "Reproducir video", "setVideoPlaying",
+                revision=False, sessionId=path("sessionId"), jobId=path("video/jobId"),
+                generation=path("video/generation"), epoch=path("video/epoch"), playing=not playing),
+    ]
+    return data, components
+
+
 def surface(state):
-    preset = state["preset"]
+    controls = controls_state(state)
     body, audio = runtime_state(state)
+    voices, voice_components = voice_controls(controls["voices"])
+    shaper = state.get("shaper") or {}
+    has_audio = shaper.get("telemetry_valid", False)
     data = {
-        "preset": preset["name"],
-        "fundamental": f"Fundamental · {preset['fundamental_hz']:g} Hz",
-        "master": preset["master"],
-        "revision": state["session"]["desired_revision"],
+        "sessionId": controls["session_id"],
+        "preset": controls["preset_name"],
+        "fundamental": f"Fundamental · {controls['fundamental_hz']:g} Hz",
+        "master": controls["master"],
+        "fundamentalHz": controls["fundamental_hz"],
+        "voices": voices,
+        "revision": controls["revision"],
         "body": f"HarMoCAP · {body}",
         "audio": f"Shaper · {audio}",
+        "shaperAcknowledgedRevision": shaper.get("acknowledged_revision", -1),
+        "shaperAppliedRevision": shaper.get("applied_revision", -1) if has_audio else -1,
     }
     history = [
         component_id for component_id in ("undo", "redo")
-        if state[f"can_{component_id}"]
+        if controls[f"can_{component_id}"]
     ]
     components = [
         {"id": "root", "component": "Column",
-         "children": ["preset", "fundamental", "master", "actions", "body", "audio"]},
+         "children": ["preset", "fundamental", "master", "actions", "body", "audio", "voice_gains"]},
         {"id": "preset", "component": "Text", "text": path("preset")},
         {"id": "fundamental", "component": "Text", "text": path("fundamental")},
         {"id": "master", "component": "Slider", "label": "Volumen maestro",
@@ -102,7 +182,12 @@ def surface(state):
         *button("redo", "Rehacer"),
         {"id": "body", "component": "Text", "text": path("body")},
         {"id": "audio", "component": "Text", "text": path("audio")},
+        *voice_components,
     ]
+    if controls["video"] is not None:
+        data["video"], video_components = video_control(controls["video"])
+        components[0]["children"].append("video_transport")
+        components.extend(video_components)
     return data, components
 
 
@@ -114,26 +199,35 @@ def update_messages(state):
     ]
 
 
-def apply_action(store: SessionStore, action: Action):
-    if OPERATIONS[action.sourceComponentId] != action.name:
+def domain_command(action: Action):
+    context = action.context
+    target = {"session_id": context.sessionId}
+    if action.name == "setVideoPlaying":
+        if action.sourceComponentId != "toggle_video" or not isinstance(context, VideoContext):
+            raise ValueError("Este control requiere una fuente de video lista.")
+        return SetVideoPlaying(**target, job_id=context.jobId, generation=context.generation,
+                               epoch=context.epoch, playing=context.playing)
+
+    if not isinstance(context, ActionContext):
+        raise ValueError("Falta la revisión del preset.")
+    target["revision"] = context.revision
+    values = {field for field in ("master", "voice", "gain") if getattr(context, field) is not None}
+    if action.name == "setVoiceGain":
+        if values != {"voice", "gain"} or action.sourceComponentId != f"apply_gain_{context.voice}":
+            raise ValueError("El control no corresponde a la voz.")
+        return SetVoiceGain(**target, voice=context.voice, gain=context.gain)
+    if OPERATIONS.get(action.sourceComponentId) != action.name:
         raise ValueError("La acción no corresponde al control.")
-    revision = action.context.revision
-    master = action.context.master
-    if action.name != "setMaster":
-        if master is not None:
-            raise ValueError("El historial no recibe un valor de volumen.")
-        return store.history(revision, redo=action.name == "redo")
-
-    if master is None:
-        raise ValueError("Falta el volumen.")
-    preset, current_revision, _ = store.configuration()
-    if revision != current_revision:
-        raise RevisionConflict("La configuración cambió en otra interfaz.")
-    return store.edit(Preset.model_validate({**preset.model_dump(), "master": master}), revision)
+    if action.name == "setMaster":
+        if values != {"master"}:
+            raise ValueError("Falta el volumen maestro.")
+        return SetMaster(**target, master=context.master)
+    if values:
+        raise ValueError("El historial no recibe valores de control.")
+    return History(**target, action=action.name)
 
 
-def spatializer_surface(reader: BeaconStateReader | None):
-    dump = reader.read() if reader else None
+def spatializer_surface(dump, *, writable):
     values = dump["values"] if dump else {}
     master = values.get("/beacon/master")
     mix = values.get("/beacon/mix")
@@ -149,6 +243,27 @@ def spatializer_surface(reader: BeaconStateReader | None):
             {"id": "master_label", "component": "Text", "text": path("masterLabel")},
             {"id": "mix_label", "component": "Text", "text": path("mixLabel")},
         ])
+    if confirmed and writable:
+        data["stream"] = dump["stream_id"]
+        data["controls"] = {}
+        for control, (address, low, high) in SPATIALIZER_CONTROLS.items():
+            value = values.get(address)
+            if not isinstance(value, (float, int)) or not math.isfinite(value) or not low-1e-6 <= value <= high+1e-6:
+                continue
+            label = {"master": "Volumen del espacializador", "mix": "Mezcla espacial"}.get(
+                control, f"Ancho de banda · banda {control[1:]}")
+            data["controls"][control] = {"observed": value, "desired": min(high, max(low, value))}
+            component_id = f"adjust_{control}"
+            children.append(component_id)
+            components.extend([
+                {"id": component_id, "component": "Column", "children": [control, f"apply_{control}"]},
+                {"id": control, "component": "Slider", "label": label, "min": low, "max": high,
+                 "steps": round((high-low)*(1000 if control.startswith("q") else 100)),
+                 "value": path(f"controls/{control}/desired")},
+                *button(f"apply_{control}", f"Aplicar · {label}", "setSpatializerControl", revision=False,
+                        control=control, stream=path("stream"),
+                        expected=path(f"controls/{control}/observed"), target=path(f"controls/{control}/desired")),
+            ])
     components.insert(0, {"id": "root", "component": "Column", "children": children})
     return data, components
 
@@ -199,7 +314,8 @@ async def project(websocket: WebSocket, local_request, surface_id, read, interva
         reader.cancel()
 
 
-def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None, local_request):
+def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None, local_request,
+           runtime=None, spatializer_write=False):
     endpoints = APIRouter(prefix="/api/a2ui")
 
     @endpoints.get("/weaver")
@@ -210,22 +326,42 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
     async def weaver_live(websocket: WebSocket):
         await project(websocket, local_request, SURFACE, lambda: surface(snapshot()), .1)
 
+    def read_spatializer_surface():
+        return spatializer_surface(spatializer.read() if spatializer else None, writable=spatializer_write)
+
+    @endpoints.post("/spatializer/actions")
+    def write_spatializer(envelope: SpatializerEnvelope):
+        if not spatializer_write or spatializer is None:
+            raise HTTPException(403, "Este laboratorio accede a Spatializer en modo lectura.")
+        action = envelope.action
+        context = action.context
+        if context.control not in SPATIALIZER_CONTROLS or action.sourceComponentId != f"apply_{context.control}":
+            raise ValueError("El control no pertenece al espacializador.")
+        try:
+            dump = spatializer.change(context.control, stream=context.stream, expected=context.expected,
+                                     target=context.target)
+        except BeaconStateChanged as exc:
+            raise HTTPException(409, "Ese control cambió en otra interfaz.") from exc
+        except OSError as exc:
+            raise HTTPException(503, "Spatializer no confirmó el cambio.") from exc
+        return initial_message("spatializer", *spatializer_surface(dump, writable=True))
+
     @endpoints.get("/spatializer")
     def read_spatializer():
-        return JSONResponse([initial_message("spatializer", *spatializer_surface(spatializer))],
+        return JSONResponse([initial_message("spatializer", *read_spatializer_surface())],
                             headers={"Cache-Control": "no-store"})
 
     @endpoints.websocket("/spatializer/live")
     async def spatializer_live(websocket: WebSocket):
-        await project(websocket, local_request, "spatializer", lambda: spatializer_surface(spatializer), 1)
+        await project(websocket, local_request, "spatializer", read_spatializer_surface, 1)
 
     @endpoints.post("/weaver/actions")
     def perform_action(envelope: ActionEnvelope):
         try:
-            apply_action(store, envelope.action)
+            apply_control(store, domain_command(envelope.action), runtime)
         except RevisionConflict:
             return JSONResponse({
-                "message": "La configuración cambió en otra interfaz. Revisá el valor y volvé a intentarlo.",
+                "message": "El laboratorio cambió en otra interfaz. Revisá el estado y volvé a intentarlo.",
                 "messages": update_messages(snapshot()),
             }, status_code=409)
         return update_messages(snapshot())

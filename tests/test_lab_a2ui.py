@@ -4,12 +4,13 @@ from harmonic_weaver.lab.app import create_app
 
 
 def action(client, name, control, revision, **context):
+    target = client.get("/api/lab/controls").json()["session_id"]
     return client.post("/api/a2ui/weaver/actions", json={
         "version": "1.0",
         "action": {
             "name": name, "surfaceId": "weaver", "sourceComponentId": control,
             "timestamp": "2026-11-23T00:00:00Z",
-            "context": {"revision": revision, **context},
+            "context": {"sessionId": target, "revision": revision, **context},
         },
     })
 
@@ -111,3 +112,175 @@ def test_weaver_live_updates_all_projections_from_either_write_path(tmp_path):
                     update = projection.receive_json()[0]["updateDataModel"]["value"]
                     assert update["master"] == 0.56
                     assert update["revision"] == revision + 2
+
+
+def test_gain_input_is_tied_to_the_existing_voice(tmp_path):
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        initial = client.get("/api/a2ui/weaver").json()[0]["createSurface"]["dataModel"]
+        revision = initial["revision"]
+        changed = action(client, "setVoiceGain", "apply_gain_2", revision, voice=2, gain=1.25)
+        assert changed.status_code == 200
+        assert data(changed)["voices"]["voice_2"]["gain"] == 1.25
+        assert client.get("/api/state").json()["preset"]["voices"][1]["gain"] == 1.25
+        assert action(client, "setVoiceGain", "apply_gain_2", revision + 1, voice=1, gain=0.0).status_code == 422
+        assert action(client, "setVoiceGain", "apply_gain_7", revision + 1, voice=7, gain=0.0).status_code == 422
+        assert action(client, "setVoiceGain", "apply_gain_2", revision, voice=2, gain=0.0).status_code == 409
+
+
+def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
+    from pathlib import Path
+
+    from harmonic_weaver.lab.contracts import PerceptionSettings
+    from harmonic_weaver.lab.media import VideoLibrary, VideoJob
+    from harmonic_weaver.lab.routing import PreparedRoutes
+    from harmonic_weaver.lab.runtime import LaboratoryRuntime
+    from harmonic_weaver.lab.store import SessionStore
+
+    class InactiveAudio:
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+        def submit(self, targets, revision):
+            pass
+
+        def snapshot(self):
+            return {"shaper": {"applied_revision": -1, "audio_disabled": True}}
+
+    store = SessionStore(tmp_path, prepare=PreparedRoutes)
+    library = VideoLibrary(tmp_path)
+    job = VideoJob("example", Path("fixture.mp4"), PerceptionSettings(checkpoint="not-used"),
+                   status="ready", generation="generation-1", duration_s=60)
+    library.jobs[job.id] = job
+    runtime = LaboratoryRuntime(store, library=library, audio=InactiveAudio())
+    runtime.kind, runtime.job_id = "video", job.id
+    app = create_app(tmp_path, store=store, runtime=runtime)
+
+    def play(client, video):
+        return client.post("/api/a2ui/weaver/actions", json={
+            "version": "1.0",
+            "action": {
+                "name": "setVideoPlaying", "surfaceId": "weaver", "sourceComponentId": "toggle_video",
+                "timestamp": "2026-11-23T00:00:00Z",
+                "context": {"sessionId": store.state.session_id,
+                            "jobId": video["jobId"], "generation": video["generation"],
+                            "epoch": video["epoch"], "playing": not video["playing"]},
+            },
+        })
+
+    try:
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            with client.websocket_connect("ws://127.0.0.1/api/a2ui/weaver/live") as other:
+                initial = other.receive_json()[0]["createSurface"]["dataModel"]
+                assert not initial["video"]["playing"]
+                assert play(client, {**initial["video"], "generation": "earlier"}).status_code == 409
+                assert not runtime.transport.playing
+                assert play(client, initial["video"]).status_code == 200
+                messages = other.receive_json()
+                updates = [message["updateDataModel"]["value"] for message in messages
+                           if message.get("updateDataModel", {}).get("path") == "/video"]
+                assert updates[0]["playing"]
+                assert play(client, initial["video"]).status_code == 409
+                assert runtime.transport.playing
+                assert client.post("/api/transport", json={"playing": False}).status_code == 200
+                assert not runtime.transport.playing
+    finally:
+        store.close()
+
+
+def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path):
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    from harmonic_weaver.contract_codec import decode_bundle, encode_bundle, encode_message
+    from harmonic_weaver.drivers.spatializer import SPATIALIZER_CONTRACT_ID
+
+    contract = SPATIALIZER_CONTRACT_ID
+    address = "/beacon/q/6"
+
+    def envelope(*, expected, target):
+        return {"version": "1.0", "action": {
+            "name": "setSpatializerControl", "surfaceId": "spatializer",
+            "sourceComponentId": "apply_q6", "timestamp": "2026-11-23T00:00:00Z",
+            "context": {"control": "q6", "stream": "stream", "expected": expected, "target": target},
+        }}
+
+    def write(client, expected, target):
+        return client.post("/api/a2ui/spatializer/actions", json=envelope(expected=expected, target=target))
+
+    with TestClient(create_app(tmp_path / "read-only"), base_url="http://127.0.0.1") as client:
+        assert write(client, 0.25, 0.125).status_code == 403
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as engine, ThreadPoolExecutor(1) as worker:
+        engine.bind(("127.0.0.1", 0))
+        engine.settimeout(3)
+
+        def receive(peer=None):
+            packet, source = engine.recvfrom(4096)
+            assert peer is None or source == peer
+            return decode_bundle(packet), source
+
+        def dump(value, seq, peer=None):
+            hello, source = receive(peer)
+            assert hello == [("/beacon/hello/request", [])]
+            engine.sendto(encode_message("/beacon/hello",
+                ["beacon-spatial", "stream", "1.0.0", "test", contract, seq]), source)
+            query, _ = receive(source)
+            assert query == [("/beacon/state", [contract])]
+            engine.sendto(encode_bundle([
+                encode_message("/beacon/state/begin", ["stream", seq, contract]),
+                encode_message("/beacon/master", [0.75]),
+                encode_message("/beacon/mix", [0.5]),
+                encode_message(address, [value]),
+                encode_message("/beacon/state/end", ["stream", seq]),
+            ]), source)
+            return source
+
+        def instrument():
+            peer = dump(0.25, 1)  # First write carries a stale expected value.
+            dump(0.25, 1, peer)
+            change, _ = receive(peer)
+            assert change == [(address, [0.125])]
+            dump(0.125, 2, peer)
+
+        observed = worker.submit(instrument)
+        app = create_app(tmp_path / "write", spatializer_osc_port=engine.getsockname()[1], spatializer_write=True)
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            assert write(client, 0.25, 0.0).status_code == 422
+            assert write(client, 0.5, 0.125).status_code == 409
+            response = write(client, 0.25, 0.125)
+            assert response.status_code == 200
+            projected = response.json()["createSurface"]["dataModel"]["controls"]["q6"]
+            assert projected == {"observed": 0.125, "desired": 0.125}
+            with client.websocket_connect("ws://127.0.0.1/api/a2ui/spatializer/live") as peer:
+                current = peer.receive_json()[0]["createSurface"]["dataModel"]["controls"]["q6"]
+                assert current == projected
+        observed.result()
+
+
+def test_direct_actor_and_projection_operate_on_the_same_lab(tmp_path):
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        with client.websocket_connect("ws://127.0.0.1/api/a2ui/weaver/live") as projection:
+            surface = projection.receive_json()[0]["createSurface"]["dataModel"]
+            target = client.get("/api/lab/controls").json()
+            assert target["session_id"] == surface["sessionId"]
+            assert target["revision"] == surface["revision"]
+            assert target["fundamental_hz"] == surface["fundamentalHz"]
+
+            command = {"action": "setVoiceGain", "session_id": target["session_id"],
+                       "revision": target["revision"], "voice": 2, "gain": 0.56}
+            wrong = client.post("/api/lab/controls", json={**command, "session_id": "another-instance"})
+            assert wrong.status_code == 409
+            assert client.get("/api/lab/controls").json() == target
+
+            applied = client.post("/api/lab/controls", json=command)
+            assert applied.status_code == 200
+            assert applied.json()["voices"][1]["gain"] == 0.56
+            update = projection.receive_json()[0]["updateDataModel"]["value"]
+            assert update["voices"]["voice_2"]["gain"] == 0.56
+
+            projected = action(client, "setVoiceGain", "apply_gain_2", update["revision"], voice=2, gain=0.79)
+            assert projected.status_code == 200
+            assert client.get("/api/lab/controls").json()["voices"][1]["gain"] == 0.79

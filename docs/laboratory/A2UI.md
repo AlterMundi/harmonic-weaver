@@ -37,13 +37,58 @@ uv run --no-project --python 3.12 --with-editable '.[lab,test]' \
 In a browser on the same machine open `http://127.0.0.1:18889/?mode=a2ui`.
 Adjust **Volumen maestro**, choose **Aplicar volumen**, and then **Deshacer**
 and **Rehacer**. The ordinary `/api/state` route sees the same configuration.
-The process owns its temporary directory and removes it when stopped with
-Ctrl+C. Add `--port` to the preview script if the default is occupied.
+Each voice's gain can also be edited and applied independently. Open a
+second tab at the same URL to watch the committed change arrive. The process
+owns its temporary directory and removes it when stopped with Ctrl+C. Add `--port` to the preview script if the default is occupied.
 
 ```sh
 uv run --no-project --python 3.12 --with-editable '.[lab,test]' \
   pytest -q tests/test_lab_a2ui.py
 ```
+
+### Qualify routing with the actual Shaper kernel
+
+Use HarMoCAP and Shaper checkouts at the revisions above. The command below
+assumes they are alongside the worktree. It replays HarMoCAP's checked-in
+`calibration.jsonl` (150 synthetic pose frames, SHA-256
+`3a6e67dd21f22bc400f694e59a896f0722b3e0be1c66f7405b503a6baf1714de`). It
+passes real Weaver route targets to the Shaper HTTP API and renders 256
+stereo frames from the Shaper kernel per observation. The rendered PCM stays
+in test memory. No model inference, camera, audio stream or recording is
+started.
+
+```sh
+HARMOCAP_DIR=../HarMoCAP uv run --no-project --python 3.12 \
+  --with-editable '.[lab,test]' --with ../harmonic-shaper \
+  pytest -q tests/test_lab_a2ui_offline.py
+```
+
+## Shared resource and direct actions
+
+The Lab session, selected preset, voice ID and tracked source generation give
+each projection the same target. A situated client can read
+`GET /api/lab/controls` and send a typed operation without manufacturing a UI
+event. For example, post the following body to `/api/lab/controls` with the
+current session ID and revision from that read.
+
+```json
+{
+  "action": "setVoiceGain",
+  "session_id": "<current session_id>",
+  "revision": 12,
+  "voice": 2,
+  "gain": 0.56
+}
+```
+
+The A2UI adapter invokes the same application operation. A stale projection
+of another Lab instance is rejected even if its revision happens to match.
+The domain read intentionally exposes only control state; a projection can
+keep its own viewport, focus and unsaved input. The native application owns
+validation and effects; the view is not the API. Cross-host identity and
+access must go through the receiving application's existing grants. The
+preview is loopback-only and does not establish a broader grant or locate
+another actor's current view automatically.
 
 ## Protocol and renderer
 
@@ -59,7 +104,13 @@ reconnecting receiver can skip intermediate revisions and converge on the
 latest one. Browser clients project the stream and use the HTTP action response
 as a receipt. Other receivers may also use the HTTP snapshot for a one-off
 read. The session's usual web controls and A2UI actions both write to the
-same store. An expected revision guards writes against competing clients.
+same store. An expected revision guards configuration writes against
+competing clients. Voice gain is identified by the preset's existing numeric
+voice ID. In `setVoiceGain`, the source component must match that ID. The
+shared model exposes numeric `fundamentalHz` and `voices.voice_N.gain`,
+alongside the display labels. `setVideoPlaying` targets only an already
+selected, ready video source and compares its job ID, tracking generation
+and transport epoch. It uses the same transport as the ordinary Lab UI.
 Status-only updates address individual paths and preserve a slider draft.
 A new configuration revision replaces the control values with the confirmed
 state. The HTTP and WebSocket routes use Weaver's existing loopback origin
@@ -73,7 +124,17 @@ A timed-out state dump stays outstanding for the current engine stream to
 avoid growing its OSC queue. A late response or a new engine stream allows a fresh query.
 In the preview, add `--spatializer-osc-port PORT` to connect to an already
 running local Spatializer. The normal Lab CLI takes the same option and
-defaults to `BEACON_OSC_PORT` or 57120.
+defaults to `BEACON_OSC_PORT` or 57120. Add `--a2ui-spatializer-write`
+to either launcher to enable the selected engine's master, wet/dry mix and
+bandwidth controls. The event names an allowlisted control and the last
+observed value from that engine stream. A fresh OSC dump checks both
+before the write. The response requires a second dump confirming the target.
+Normal A2UI writers serialize those exchanges. The installed native OSC
+engine does not expose atomic compare-and-set with independent legacy OSC
+senders; a simultaneous legacy override can cause a conflict, a missing
+confirmation or a later shared state update. Q controls preserve the engine's
+current topology and `rq` semantics. Band 13 is high-pass and has no Q.
+The shared socket sends no signal-selection or recording commands.
 
 Pinned renderer candidate: official React and Web Core `0.16.1`. The package
 root uses the shared versioned processor, the v1 Basic catalog and declarative
@@ -103,11 +164,22 @@ before accepting untrusted surface documents.
   simultaneously subscribed browser tabs saw 0.69 and 0.68 arrive from the
   other tab without reloading. The WebSocket test also shows edits made
   through the ordinary configuration endpoint reaching both subscribers.
-- **HarMoCAP:** source status through the existing Weaver runtime snapshot.
-  Camera, tracking and calibration actions still use their existing interfaces.
-- **Shaper:** runtime telemetry status through Weaver. Weaver's master action
-  writes the desired mix configuration. Applied audio requires the existing
-  Shaper path to acknowledge it and a receiving audio run to verify it.
+- **HarMoCAP:** source status and the ready video's shared play/pause
+  through the existing Weaver runtime. Verified invalidation of a stale
+  tracking generation and a change arriving on a subscribed projection.
+  Camera, fresh tracking and calibration actions still use their existing
+  interfaces.
+- **Shaper:** master and per-voice gain write the existing Weaver preset.
+  In Chromium, an unapplied slider value stayed in its own tab. Applying
+  shoulder gain 0.99 propagated to the second tab and the regular state
+  endpoint. A direct client then set the same voice to 0.56 through the
+  domain endpoint, which updated the rendered control. Applying 0.57 in the
+  browser wrote back to the same domain state. The offline integration exercised HarMoCAP's synthetic
+  calibration replay, Weaver analysis and routes, Shaper API acknowledgement
+  and the production PCM kernel. Muting one voice changed PCM, left the
+  other targets identical and kept the mix sounding offline. Live Shaper
+  acknowledgement and applied-block revisions are available as separate
+  fields. Listening and real hardware output remain unverified.
 - **Rostro:** tracks and synthesizes within the browser tab. Its tab owns tuning
   and trial state. At `/?mode=face&a2ui=1`, the A2UI tuning control delegates
   to the same FaceApp operation as the original control. Chromium confirmed
@@ -117,10 +189,12 @@ before accepting untrusted surface documents.
   acceptance still need a receiving design and test.
 - **Spatializer:** the installed engine has a contract-gated OSC snapshot
   (`eaad56d9081d01c4a63646e0055b37b7`). Its A2UI surface reads master and
-  mix from the engine state dump. Protocol tests use a loopback responder.
-  Chromium also checked the unconfirmed state with no engine. A running
-  SuperCollider receiver, grouped filter controls and write authorization
-  still need verification.
+  mix from the engine state dump, with opt-in writes to those and the twelve
+  bandwidth controls. Protocol tests verified an actual loopback datagram,
+  stale-value refusal and readback projected to another subscriber. In
+  Chromium, band 6 moved from 0.249 to 0.248 and the second view read the
+  confirmed value from the OSC fixture. A running SuperCollider receiver and listening with the installed grouped
+  filters still need verification.
 - **Guitar:** the separate controller owns board settings and power-on motor
   behavior. No motor actions are registered in the A2UI preview.
 

@@ -16,7 +16,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=18889)
     parser.add_argument("--spatializer-osc-port", type=int, help="Opt in to querying an already running loopback engine")
+    parser.add_argument("--a2ui-spatializer-write", action="store_true")
     args = parser.parse_args()
+    if args.a2ui_spatializer_write and args.spatializer_osc_port is None:
+        parser.error("--a2ui-spatializer-write requires --spatializer-osc-port")
     ui = root / "laboratory-ui" / "dist"
     if not (ui / "index.html").is_file():
         parser.error("Build laboratory-ui before opening the preview.")
@@ -26,7 +29,8 @@ def main():
         try:
             seed_presets(store)
             uvicorn.run(create_app(Path(data), store=store, ui_dir=ui,
-                                   spatializer_osc_port=args.spatializer_osc_port),
+                                   spatializer_osc_port=args.spatializer_osc_port,
+                                   spatializer_write=args.a2ui_spatializer_write),
                         host="127.0.0.1", port=args.port)
         finally:
             store.close()

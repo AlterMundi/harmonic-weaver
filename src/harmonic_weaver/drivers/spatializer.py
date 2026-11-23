@@ -1,6 +1,7 @@
 """Contract-gated, read-only OSC state from the existing Spatializer."""
 from __future__ import annotations
 
+import math
 import socket
 from threading import Lock
 import time
@@ -9,6 +10,15 @@ from typing import Any
 from harmonic_weaver.contract_codec import decode_bundle, encode_message
 
 SPATIALIZER_CONTRACT_ID = "eaad56d9081d01c4a63646e0055b37b7"
+SPATIALIZER_CONTROLS = {
+    "master": ("/beacon/master", 0., 2.),
+    "mix": ("/beacon/mix", 0., 1.),
+    **{f"q{band}": (f"/beacon/q/{band}", .01, 2.) for band in range(1, 13)},
+}
+
+
+class BeaconStateChanged(ValueError):
+    """The engine or the requested field changed since the projection observed it."""
 
 
 def _receive_matching(
@@ -146,24 +156,52 @@ class BeaconStateReader:
                 end == begin[:2] and begin[0] == self._unanswered_stream):
             self._unanswered_stream = None
 
+    def _refresh(self):
+        try:
+            if self._socket is None:
+                connection = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    connection.connect(("127.0.0.1", self._port))
+                except OSError:
+                    connection.close()
+                    raise
+                self._socket = connection
+            snapshot = _snapshot(self._socket, "127.0.0.1", self._port,
+                                 SPATIALIZER_CONTRACT_ID, .5, self._before_dump,
+                                 self._observe_late_dump)
+            self._unanswered_stream = None
+            self._result = snapshot["dump"]
+        except (OSError, RuntimeError, ValueError):
+            self._result = None
+        self._checked_at = time.monotonic()
+        return self._result
+
     def read(self):
         with self._lock:
             if time.monotonic() - self._checked_at < 1:
                 return self._result
-            try:
-                if self._socket is None:
-                    self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                    self._socket.bind(("127.0.0.1", 0))
-                    self._socket.connect(("127.0.0.1", self._port))
-                snapshot = _snapshot(self._socket, "127.0.0.1", self._port,
-                                     SPATIALIZER_CONTRACT_ID, .5, self._before_dump,
-                                     self._observe_late_dump)
-                self._unanswered_stream = None
-                self._result = snapshot["dump"]
-            except (OSError, RuntimeError, ValueError):
-                self._result = None
-            self._checked_at = time.monotonic()
-            return self._result
+            return self._refresh()
+
+    def change(self, control: str, *, stream: str, expected: float, target: float):
+        address, lower, upper = SPATIALIZER_CONTROLS[control]
+        if not math.isfinite(target) or not lower <= target <= upper:
+            raise ValueError("Spatializer control is outside its supported range")
+
+        with self._lock:
+            before = self._refresh()
+            if before is None:
+                raise TimeoutError("Spatializer is unavailable")
+            current = before["values"].get(address)
+            if (before["stream_id"] != stream or not isinstance(current, (float, int)) or
+                    not math.isclose(current, expected, rel_tol=0, abs_tol=1e-6)):
+                raise BeaconStateChanged
+
+            self._socket.send(encode_message(address, [target]))
+            after = self._refresh()
+            observed = after["values"].get(address) if after and after["stream_id"] == stream else None
+            if not isinstance(observed, (float, int)) or not math.isclose(observed, target, rel_tol=0, abs_tol=1e-6):
+                raise TimeoutError("Spatializer did not confirm the requested value")
+            return after
 
     def close(self):
         with self._lock:

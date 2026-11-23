@@ -35,6 +35,8 @@ def main():
     parser.add_argument("--shaper-port", type=int, default=8085)
     parser.add_argument("--spatializer-osc-port", type=int, default=os.environ.get("BEACON_OSC_PORT", "57120"),
                         help="Existing loopback Spatializer engine port for on-demand A2UI readback")
+    parser.add_argument("--a2ui-spatializer-write", action="store_true",
+                        help="Enable A2UI gain, mix and filter-width writes to the selected local Spatializer")
     parser.add_argument("--external-shaper", action="store_true")
     parser.add_argument("--audio-block-size", type=int, choices=[128, 256, 512, 1024, 2048],
                         help="Frames per owned Shaper audio callback; default unchanged")
@@ -114,7 +116,8 @@ def main():
         runtime = LaboratoryRuntime(store, audio=ShaperOutput(url, audio_disabled=args.no_audio))
         perception = PerceptionSettings(checkpoint=str(Path(args.checkpoint).expanduser().resolve()), device=args.tracking_device)
         app = create_app(args.data_dir, store=store, runtime=runtime, perception=perception,
-                         ui_dir=args.ui_dir, spatializer_osc_port=args.spatializer_osc_port)
+                         ui_dir=args.ui_dir, spatializer_osc_port=args.spatializer_osc_port,
+                         spatializer_write=args.a2ui_spatializer_write)
         print(f"\nLaboratorio: http://127.0.0.1:{args.port}\nDatos: {args.data_dir.expanduser().resolve()}\n"
               f"Audio: {'diagnóstico sin audio (--no-audio)' if args.no_audio else 'motor externo' if args.external_shaper else 'Shaper propio'}\n"
               f"Ctrl+C detiene esta sesión {'y conserva el Shaper externo' if args.external_shaper else 'y su Shaper propio'}.\n", flush=True)

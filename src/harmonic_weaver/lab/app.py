@@ -16,6 +16,7 @@ from pydantic import Field
 from .contracts import Contract, Number, PERSISTED_CONTRACTS, PerceptionSettings, Preset
 from .store import RevisionConflict, SessionStore
 from .a2ui import router as a2ui_router
+from .controls import Command as ControlCommand, apply_control, controls_state
 from ..drivers.spatializer import BeaconStateReader
 from .evaluation.pcm import PCMSettings
 from .evaluation.profiles import EvaluationProfile
@@ -330,7 +331,7 @@ def _local_request(headers):
 
 def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=None,
                perception: PerceptionSettings | None = None, ui_dir: Path | None = None,
-               capture_client_factory=None, spatializer_osc_port: int | None = None) -> FastAPI:
+               capture_client_factory=None, spatializer_osc_port: int | None = None, spatializer_write=False) -> FastAPI:
     spatializer = BeaconStateReader(spatializer_osc_port) if spatializer_osc_port is not None else None
     session = store or SessionStore(data_dir)
     capture = CaptureSession(data_dir, session, runtime, client_factory=capture_client_factory) if runtime is not None else None
@@ -460,7 +461,20 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
             state.update(runtime.snapshot())
         return state
 
-    app.include_router(a2ui_router(session, snapshot, spatializer, _local_request))
+    app.include_router(a2ui_router(session, snapshot, spatializer, _local_request, runtime, spatializer_write))
+
+    @app.get("/api/lab/controls")
+    def read_controls():
+        return JSONResponse(controls_state(snapshot()), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/lab/controls")
+    def change_controls(body: ControlCommand):
+        try:
+            apply_control(session, body, runtime)
+        except RevisionConflict as exc:
+            return JSONResponse({"error": "revision_conflict", "detail": str(exc),
+                                 "state": controls_state(snapshot())}, status_code=409)
+        return controls_state(snapshot())
 
     def output_request(body=None):
         import httpx

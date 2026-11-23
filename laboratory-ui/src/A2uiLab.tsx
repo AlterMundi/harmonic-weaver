@@ -72,25 +72,30 @@ function Lab() {
       unifiedOutbound: true,
       async outboundListener(message) {
         if (!("action" in message) || busy || !connected) return;
+        const instrument = message.action.surfaceId;
+        if (instrument !== "weaver" && instrument !== "spatializer") return;
+        const statusFor = instrument === "weaver" ? setStatus : setSpatialStatus;
         busy = true;
         setPending(true);
-        setStatus("");
+        statusFor("");
         try {
-          const response = await fetch(api + "weaver/actions", {
+          const response = await fetch(api + instrument + "/actions", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify(message),
             signal: lifetime.signal,
           });
           if (response.status === 409) {
-            setStatus("La configuración cambió en otra interfaz. Revisá el valor y volvé a intentarlo.");
+            statusFor("El laboratorio cambió en otra interfaz. Revisá el estado y volvé a intentarlo.");
           } else if (response.ok) {
-            setStatus("Cambio aplicado.");
+            statusFor("Cambio aplicado.");
+          } else if (response.status === 503) {
+            statusFor("No se pudo confirmar el cambio.");
           } else {
-            setStatus("Weaver no pudo aplicar el cambio.");
+            statusFor("No se pudo aplicar el cambio.");
           }
         } catch {
-          if (!lifetime.signal.aborted) setStatus("No se pudo confirmar el cambio.");
+          if (!lifetime.signal.aborted) statusFor("No se pudo confirmar el cambio.");
         } finally {
           busy = false;
           if (!lifetime.signal.aborted) setPending(false);
@@ -140,7 +145,7 @@ function Lab() {
       <section aria-label="Spatializer">
         <h2>Spatializer</h2>
         {!watchSpatializer && <button type="button" onClick={() => setWatchSpatializer(true)}>Ver estado del motor</button>}
-        {spatializer && <LabSurfaceView surface={spatializer} />}
+        {spatializer && <div inert={pending}><LabSurfaceView surface={spatializer} /></div>}
         <p role="status">{spatialStatus}</p>
       </section>
     </main>
