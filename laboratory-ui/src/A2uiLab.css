@@ -1,0 +1,16 @@
+.a2ui-lab {
+  width: min(100% - 2rem, 36rem);
+  margin: 2rem auto;
+  line-height: 1.5;
+}
+
+.a2ui-lab > a {
+  color: inherit;
+}
+
+.a2ui-lab > section {
+  padding: 1rem;
+  background: #f6f6f8;
+  color: #171822;
+  border-radius: .75rem;
+}

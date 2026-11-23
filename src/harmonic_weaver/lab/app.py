@@ -15,6 +15,7 @@ from pydantic import Field
 
 from .contracts import Contract, Number, PERSISTED_CONTRACTS, PerceptionSettings, Preset
 from .store import RevisionConflict, SessionStore
+from .a2ui import router as a2ui_router
 from .evaluation.pcm import PCMSettings
 from .evaluation.profiles import EvaluationProfile
 from .evaluation.packages import PackageService, Selection as PackageSelection, CreateRequest as PackageCreateRequest, preview as package_preview
@@ -453,6 +454,8 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
         if runtime is not None:
             state.update(runtime.snapshot())
         return state
+
+    app.include_router(a2ui_router(session, snapshot))
 
     def output_request(body=None):
         import httpx
