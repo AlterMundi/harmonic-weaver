@@ -33,6 +33,8 @@ def main():
     parser = argparse.ArgumentParser(description="Laboratorio corporal Weaver (localhost)")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--shaper-port", type=int, default=8085)
+    parser.add_argument("--spatializer-osc-port", type=int, default=os.environ.get("BEACON_OSC_PORT", "57120"),
+                        help="Existing loopback Spatializer engine port for on-demand A2UI readback")
     parser.add_argument("--external-shaper", action="store_true")
     parser.add_argument("--audio-block-size", type=int, choices=[128, 256, 512, 1024, 2048],
                         help="Frames per owned Shaper audio callback; default unchanged")
@@ -46,6 +48,8 @@ def main():
     parser.add_argument("--data-dir", type=Path, default=Path.home()/".local/share/harmonic-weaver/laboratory")
     parser.add_argument("--ui-dir", type=Path, default=Path(__file__).resolve().parents[3]/"laboratory-ui/dist")
     args = parser.parse_args()
+    if not 1 <= args.spatializer_osc_port <= 65535:
+        parser.error("--spatializer-osc-port must be between 1 and 65535")
     if args.no_audio and args.external_shaper:
         parser.error("--no-audio requires an owned Shaper; it cannot disable audio in an external service")
     if not args.checkpoint or not Path(args.checkpoint).expanduser().is_file():
@@ -109,7 +113,8 @@ def main():
         seed_presets(store)
         runtime = LaboratoryRuntime(store, audio=ShaperOutput(url, audio_disabled=args.no_audio))
         perception = PerceptionSettings(checkpoint=str(Path(args.checkpoint).expanduser().resolve()), device=args.tracking_device)
-        app = create_app(args.data_dir, store=store, runtime=runtime, perception=perception, ui_dir=args.ui_dir)
+        app = create_app(args.data_dir, store=store, runtime=runtime, perception=perception,
+                         ui_dir=args.ui_dir, spatializer_osc_port=args.spatializer_osc_port)
         print(f"\nLaboratorio: http://127.0.0.1:{args.port}\nDatos: {args.data_dir.expanduser().resolve()}\n"
               f"Audio: {'diagnóstico sin audio (--no-audio)' if args.no_audio else 'motor externo' if args.external_shaper else 'Shaper propio'}\n"
               f"Ctrl+C detiene esta sesión {'y conserva el Shaper externo' if args.external_shaper else 'y su Shaper propio'}.\n", flush=True)

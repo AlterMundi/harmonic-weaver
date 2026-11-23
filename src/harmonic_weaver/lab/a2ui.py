@@ -1,10 +1,13 @@
 """A2UI 1.0 view of the same revisioned Weaver configuration used by the Lab."""
+import asyncio
+import math
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, Field
 
+from ..drivers.spatializer import BeaconStateReader
 from .contracts import Contract, Number, Preset
 from .store import RevisionConflict, SessionStore
 
@@ -54,7 +57,12 @@ def runtime_state(state):
     if not source:
         body = "Motor corporal sin iniciar"
     elif source["kind"] == "camera":
-        body = "Recibiendo movimiento" if state.get("motion_frame") else "Sin movimiento recibido"
+        camera = source.get("camera") or {}
+        age = camera.get("sample_age_ms")
+        if state.get("motion_frame") and age is not None and 0 <= age < 1000:
+            body = "Recibiendo movimiento"
+        else:
+            body = "Sin movimiento reciente"
     elif source["kind"] == "video":
         body = "Fuente de video seleccionada"
 
@@ -124,17 +132,94 @@ def apply_action(store: SessionStore, action: Action):
     return store.edit(Preset.model_validate({**preset.model_dump(), "master": master}), revision)
 
 
-def router(store: SessionStore, snapshot):
-    endpoints = APIRouter(prefix="/api/a2ui/weaver")
+def spatializer_surface(reader: BeaconStateReader | None):
+    dump = reader.read() if reader else None
+    values = dump["values"] if dump else {}
+    master = values.get("/beacon/master")
+    mix = values.get("/beacon/mix")
+    confirmed = all(isinstance(value, (float, int)) and math.isfinite(value) for value in (master, mix))
+    data = {"status": "Estado del motor confirmado" if confirmed else "Motor sin confirmar"}
+    children = ["engine_status"]
+    components = [{"id": "engine_status", "component": "Text", "text": path("status")}]
+    if confirmed:
+        data.update(master=master, mix=mix, masterLabel=f"Volumen maestro · {master:.0%}",
+                    mixLabel=f"Mezcla espacial · {mix:.0%}")
+        children.extend(["master_label", "mix_label"])
+        components.extend([
+            {"id": "master_label", "component": "Text", "text": path("masterLabel")},
+            {"id": "mix_label", "component": "Text", "text": path("mixLabel")},
+        ])
+    components.insert(0, {"id": "root", "component": "Column", "children": children})
+    return data, components
 
-    @endpoints.get("")
+
+def initial_message(surface_id, data, components):
+    return {"version": "1.0", "createSurface": {
+        "surfaceId": surface_id, "catalogId": CATALOG, "dataModel": data, "components": components,
+    }}
+
+
+def live_changes(surface_id, before, after):
+    previous_data, previous_components = before
+    data, components = after
+    if data.get("revision") != previous_data.get("revision") or data.keys() != previous_data.keys():
+        entries = [("/", data)]
+    else:
+        entries = [(f"/{key}", value) for key, value in data.items() if previous_data[key] != value]
+    messages = [
+        {"version": "1.0", "updateDataModel": {"surfaceId": surface_id, "path": pointer, "value": value}}
+        for pointer, value in entries
+    ]
+    if components != previous_components:
+        messages.append({"version": "1.0", "updateComponents": {
+            "surfaceId": surface_id, "components": components,
+        }})
+    return messages
+
+
+async def project(websocket: WebSocket, local_request, surface_id, read, interval):
+    if not local_request(websocket.headers):
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    reader = asyncio.create_task(websocket.receive())
+    try:
+        previous = None
+        while not reader.done():
+            current = await asyncio.to_thread(read)
+            messages = ([initial_message(surface_id, *current)] if previous is None
+                        else live_changes(surface_id, previous, current))
+            if messages:
+                await asyncio.wait_for(websocket.send_json(messages), timeout=2)
+            previous = current
+            await asyncio.wait({reader}, timeout=interval)
+    except (WebSocketDisconnect, OSError, RuntimeError, TimeoutError):
+        pass
+    finally:
+        reader.cancel()
+
+
+def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None, local_request):
+    endpoints = APIRouter(prefix="/api/a2ui")
+
+    @endpoints.get("/weaver")
     def read_surface():
-        data, components = surface(snapshot())
-        return JSONResponse([{"version": "1.0", "createSurface": {
-            "surfaceId": SURFACE, "catalogId": CATALOG, "dataModel": data, "components": components,
-        }}], headers={"Cache-Control": "no-store"})
+        return JSONResponse([initial_message(SURFACE, *surface(snapshot()))], headers={"Cache-Control": "no-store"})
 
-    @endpoints.post("/actions")
+    @endpoints.websocket("/weaver/live")
+    async def weaver_live(websocket: WebSocket):
+        await project(websocket, local_request, SURFACE, lambda: surface(snapshot()), .1)
+
+    @endpoints.get("/spatializer")
+    def read_spatializer():
+        return JSONResponse([initial_message("spatializer", *spatializer_surface(spatializer))],
+                            headers={"Cache-Control": "no-store"})
+
+    @endpoints.websocket("/spatializer/live")
+    async def spatializer_live(websocket: WebSocket):
+        await project(websocket, local_request, "spatializer", lambda: spatializer_surface(spatializer), 1)
+
+    @endpoints.post("/weaver/actions")
     def perform_action(envelope: ActionEnvelope):
         try:
             apply_action(store, envelope.action)

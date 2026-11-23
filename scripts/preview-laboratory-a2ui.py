@@ -15,6 +15,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=18889)
+    parser.add_argument("--spatializer-osc-port", type=int, help="Opt in to querying an already running loopback engine")
     args = parser.parse_args()
     ui = root / "laboratory-ui" / "dist"
     if not (ui / "index.html").is_file():
@@ -24,7 +25,8 @@ def main():
         store = SessionStore(Path(data), prepare=PreparedRoutes)
         try:
             seed_presets(store)
-            uvicorn.run(create_app(Path(data), store=store, ui_dir=ui),
+            uvicorn.run(create_app(Path(data), store=store, ui_dir=ui,
+                                   spatializer_osc_port=args.spatializer_osc_port),
                         host="127.0.0.1", port=args.port)
         finally:
             store.close()

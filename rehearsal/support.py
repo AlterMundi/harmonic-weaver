@@ -14,10 +14,10 @@ from typing import Any, Mapping
 
 from harmonic_weaver.contract_codec import (
     canonical_json_dumps,
-    decode_bundle,
     encode_message,
 )
 from harmonic_weaver.engine.transport import OutputRecord
+from harmonic_weaver.drivers.spatializer import beacon_snapshot
 
 
 def load_json(path: str | Path) -> dict[str, Any]:
@@ -69,102 +69,6 @@ def send_osc(host: str, port: int, address: str, args: list[Any]) -> None:
     packet = encode_message(address, args)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.sendto(packet, (host, port))
-
-
-def _receive_matching(
-    sock: socket.socket,
-    predicate: Any,
-    deadline: float,
-) -> list[tuple[str, list[Any]]]:
-    while time.monotonic() < deadline:
-        sock.settimeout(max(0.05, min(0.5, deadline - time.monotonic())))
-        try:
-            packet, _peer = sock.recvfrom(65535)
-        except socket.timeout:
-            continue
-        messages = decode_bundle(packet)
-        if predicate(messages):
-            return messages
-    raise TimeoutError("timed out waiting for matching OSC response")
-
-
-def beacon_snapshot(
-    *,
-    host: str,
-    port: int,
-    expected_contract_id: str,
-    timeout: float = 5.0,
-) -> dict[str, Any]:
-    """Perform the real Beacon hello gate and one contract-gated state dump."""
-
-    deadline = time.monotonic() + timeout
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        hello: list[Any] | None = None
-        while hello is None and time.monotonic() < deadline:
-            sock.sendto(encode_message("/beacon/hello/request", []), (host, port))
-            try:
-                messages = _receive_matching(
-                    sock,
-                    lambda items: any(address == "/beacon/hello" for address, _ in items),
-                    min(deadline, time.monotonic() + 1.0),
-                )
-            except TimeoutError:
-                continue
-            hello = next(args for address, args in messages if address == "/beacon/hello")
-        if hello is None:
-            raise TimeoutError("Beacon did not answer /beacon/hello/request")
-        if len(hello) != 6:
-            raise RuntimeError(f"Beacon hello has {len(hello)} args, expected 6")
-        instrument_id, stream_id, schema_version, producer_version, contract_id, state_seq = hello
-        if instrument_id != "beacon-spatial":
-            raise RuntimeError(f"unexpected Beacon instrument_id {instrument_id!r}")
-        if contract_id != expected_contract_id:
-            raise RuntimeError(
-                f"Beacon contract mismatch: runtime={contract_id}, expected={expected_contract_id}"
-            )
-        sock.sendto(
-            encode_message("/beacon/state", [expected_contract_id]),
-            (host, port),
-        )
-
-        def complete_dump(items: list[tuple[str, list[Any]]]) -> bool:
-            addresses = [address for address, _args in items]
-            return "/beacon/state/begin" in addresses and "/beacon/state/end" in addresses
-
-        messages = _receive_matching(sock, complete_dump, deadline)
-        begin = next(args for address, args in messages if address == "/beacon/state/begin")
-        end = next(args for address, args in messages if address == "/beacon/state/end")
-        if len(begin) != 3 or len(end) != 2:
-            raise RuntimeError("Beacon state dump boundary has an invalid shape")
-        if begin[0] != stream_id or end[0] != stream_id or begin[1] != end[1]:
-            raise RuntimeError("Beacon state dump is not stream/sequence atomic")
-        if begin[2] != expected_contract_id:
-            raise RuntimeError("Beacon state dump contract_id mismatch")
-        values: dict[str, Any] = {}
-        for address, args in messages:
-            if address.startswith("/beacon/state/"):
-                continue
-            if len(args) == 1:
-                values[address] = args[0]
-        return {
-            "captured_at_us": time.time_ns() // 1000,
-            "hello": {
-                "instrument_id": instrument_id,
-                "stream_id": stream_id,
-                "schema_version": schema_version,
-                "producer_version": producer_version,
-                "contract_id": contract_id,
-                "state_seq": state_seq,
-            },
-            "dump": {
-                "stream_id": begin[0],
-                "state_seq": begin[1],
-                "contract_id": begin[2],
-                "value_count": len(values),
-                "values": values,
-            },
-        }
 
 
 class LiveOSCTransport:

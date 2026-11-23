@@ -1,94 +1,148 @@
-import {useEffect, useState} from "react";
+import {useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
-import {A2uiSurface, MarkdownComponentContext, type ReactCatalogComponent} from "@a2ui/react";
-import {MessageProcessor} from "@a2ui/web_core";
-import {basicCatalog} from "@a2ui/web_core/catalogs/basic/v1";
+import {LabSurfaceView, processor as createProcessor, type LabSurface} from "./A2uiSurface";
 import "./style.css";
 import "./A2uiLab.css";
 
-const endpoint = "/api/a2ui/weaver";
+const api = "/api/a2ui/";
 
-function PlainText({markdown}: {markdown: string}) {
-  return <>{markdown}</>;
+function follow(
+  id: string,
+  processor: ReturnType<typeof createProcessor>,
+  onSurface: (surface: LabSurface) => void,
+  onDisconnected: () => void,
+) {
+  const url = new URL(api + id + "/live", location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  let socket: WebSocket;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  let retryMs = 500;
+  function connect() {
+    socket = new WebSocket(url);
+    let initialized = false;
+    socket.onmessage = (event) => {
+      if (stopped) return;
+      try {
+        if (!initialized && processor.getSurface(id)) {
+          processor.processMessages({version: "1.0", deleteSurface: {surfaceId: id}});
+        }
+        processor.processMessages(JSON.parse(event.data));
+        if (!initialized) {
+          const surface = processor.getSurface(id);
+          if (!surface) throw new Error("Missing surface");
+          initialized = true;
+          retryMs = 500;
+          onSurface(surface);
+        }
+      } catch {
+        socket.close();
+      }
+    };
+    socket.onclose = () => {
+      if (stopped) return;
+      onDisconnected();
+      timer = setTimeout(connect, retryMs);
+      retryMs = Math.min(retryMs * 2, 5000);
+    };
+  }
+  connect();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    socket.close();
+  };
 }
 
 function Lab() {
-  const [surface, setSurface] = useState<ReturnType<MessageProcessor<ReactCatalogComponent>["getSurface"]>>();
+  const [surface, setSurface] = useState<LabSurface>();
+  const [online, setOnline] = useState(false);
   const [status, setStatus] = useState("Abriendo Weaver…");
   const [pending, setPending] = useState(false);
+  const [watchSpatializer, setWatchSpatializer] = useState(false);
+  const [spatializer, setSpatializer] = useState<LabSurface>();
+  const [spatialStatus, setSpatialStatus] = useState("");
+  const activeProcessor = useRef<ReturnType<typeof createProcessor> | null>(null);
 
   useEffect(() => {
     const lifetime = new AbortController();
     let busy = false;
-    const processor = new MessageProcessor<ReactCatalogComponent>([basicCatalog], undefined, {
-      version: "1.0",
+    let connected = false;
+    const processor = createProcessor({
       unifiedOutbound: true,
       async outboundListener(message) {
-        if (!("action" in message) || busy) return;
+        if (!("action" in message) || busy || !connected) return;
         busy = true;
         setPending(true);
         setStatus("");
         try {
-          const response = await fetch(endpoint + "/actions", {
+          const response = await fetch(api + "weaver/actions", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify(message),
             signal: lifetime.signal,
           });
-          const result = await response.json();
           if (response.status === 409) {
-            processor.processMessages(result.messages);
-            setStatus(result.message);
+            setStatus("La configuración cambió en otra interfaz. Revisá el valor y volvé a intentarlo.");
           } else if (response.ok) {
-            processor.processMessages(result);
             setStatus("Cambio aplicado.");
           } else {
             setStatus("Weaver no pudo aplicar el cambio.");
           }
         } catch {
-          if (!lifetime.signal.aborted) setStatus("No se pudo confirmar el cambio. Recargá para ver el estado actual.");
+          if (!lifetime.signal.aborted) setStatus("No se pudo confirmar el cambio.");
         } finally {
           busy = false;
           if (!lifetime.signal.aborted) setPending(false);
         }
       },
     });
-
-    async function open() {
-      try {
-        const response = await fetch(endpoint, {signal: lifetime.signal, cache: "no-store"});
-        if (!response.ok) throw new Error("Weaver unavailable");
-        const messages = await response.json();
-        if (lifetime.signal.aborted) return;
-        processor.processMessages(messages);
-        const nextSurface = processor.getSurface("weaver");
-        if (!nextSurface) throw new Error("Missing Weaver surface");
-        setSurface(nextSurface);
-        setStatus("");
-      } catch {
-        if (!lifetime.signal.aborted) setStatus("No se pudo abrir Weaver. Recargá la página.");
-      }
-    }
-
-    void open();
+    activeProcessor.current = processor;
+    const unfollow = follow("weaver", processor, (next) => {
+      connected = true;
+      setSurface(next);
+      setOnline(true);
+      setStatus("");
+    }, () => {
+      connected = false;
+      setOnline(false);
+      setStatus("Reconectando con Weaver…");
+    });
     return () => {
       lifetime.abort();
+      unfollow();
+      activeProcessor.current = null;
       processor.dispose();
     };
   }, []);
+
+  useEffect(() => {
+    const processor = activeProcessor.current;
+    if (!watchSpatializer || !processor) return;
+    setSpatialStatus("Consultando Spatializer…");
+    return follow("spatializer", processor, (next) => {
+      setSpatializer(next);
+      setSpatialStatus("");
+    }, () => {
+      setSpatializer(undefined);
+      setSpatialStatus("Reconectando con Spatializer…");
+    });
+  }, [watchSpatializer]);
 
   return (
     <main className="a2ui-lab">
       <a href="./">Laboratorio corporal</a>
       <h1>Weaver</h1>
-      <section aria-label="Controles de Weaver" aria-busy={pending} inert={pending}>
-        {surface && (
-          <MarkdownComponentContext.Provider value={PlainText}>
-            <A2uiSurface surface={surface} />
-          </MarkdownComponentContext.Provider>
-        )}
+      <section aria-label="Controles de Weaver" aria-busy={pending} inert={pending || !online}>
+        {surface && <LabSurfaceView surface={surface} />}
       </section>
       <p role="status">{status}</p>
+      <section aria-label="Spatializer">
+        <h2>Spatializer</h2>
+        {!watchSpatializer && <button type="button" onClick={() => setWatchSpatializer(true)}>Ver estado del motor</button>}
+        {spatializer && <LabSurfaceView surface={spatializer} />}
+        <p role="status">{spatialStatus}</p>
+      </section>
     </main>
   );
 }

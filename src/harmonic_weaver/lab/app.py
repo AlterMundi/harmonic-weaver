@@ -16,6 +16,7 @@ from pydantic import Field
 from .contracts import Contract, Number, PERSISTED_CONTRACTS, PerceptionSettings, Preset
 from .store import RevisionConflict, SessionStore
 from .a2ui import router as a2ui_router
+from ..drivers.spatializer import BeaconStateReader
 from .evaluation.pcm import PCMSettings
 from .evaluation.profiles import EvaluationProfile
 from .evaluation.packages import PackageService, Selection as PackageSelection, CreateRequest as PackageCreateRequest, preview as package_preview
@@ -328,7 +329,9 @@ def _local_request(headers):
 
 
 def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=None,
-               perception: PerceptionSettings | None = None, ui_dir: Path | None = None, capture_client_factory=None) -> FastAPI:
+               perception: PerceptionSettings | None = None, ui_dir: Path | None = None,
+               capture_client_factory=None, spatializer_osc_port: int | None = None) -> FastAPI:
+    spatializer = BeaconStateReader(spatializer_osc_port) if spatializer_osc_port is not None else None
     session = store or SessionStore(data_dir)
     capture = CaptureSession(data_dir, session, runtime, client_factory=capture_client_factory) if runtime is not None else None
     exports = CaptureExports(capture) if capture is not None else None
@@ -391,6 +394,8 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
         try:
             yield
         finally:
+            if spatializer is not None:
+                spatializer.close()
             rope_flow_verification.close()
             rope_flow.close()
             rope_jobs.close()
@@ -455,7 +460,7 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
             state.update(runtime.snapshot())
         return state
 
-    app.include_router(a2ui_router(session, snapshot))
+    app.include_router(a2ui_router(session, snapshot, spatializer, _local_request))
 
     def output_request(body=None):
         import httpx

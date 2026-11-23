@@ -51,10 +51,29 @@ The service sends A2UI 1.0 envelopes with the canonical Basic catalog.
 `GET /api/a2ui/weaver` returns the initial message sequence.
 `POST /api/a2ui/weaver/actions` accepts a v1.0 `action` envelope and responds
 with update messages. A 409 response carries authoritative updates under
-`messages`. The transport uses ordinary HTTP under Weaver's existing loopback
-origin policy. Both web and other permitted receivers use the same document
-and action endpoint. The expected revision in the resolved action context
-guards writes against competing clients. No renderer receives device addresses.
+`messages`. `WS /api/a2ui/weaver/live` is the shared receive path. Each connection gets
+a fresh `createSurface` followed by canonical `updateDataModel` and
+`updateComponents` messages only when the underlying state changes. The JSON
+frame is an ordered array of envelopes. It carries current state, so a slow or
+reconnecting receiver can skip intermediate revisions and converge on the
+latest one. Browser clients project the stream and use the HTTP action response
+as a receipt. Other receivers may also use the HTTP snapshot for a one-off
+read. The session's usual web controls and A2UI actions both write to the
+same store. An expected revision guards writes against competing clients.
+Status-only updates address individual paths and preserve a slider draft.
+A new configuration revision replaces the control values with the confirmed
+state. The HTTP and WebSocket routes use Weaver's existing loopback origin
+policy. No renderer receives device addresses.
+
+The independent `GET /api/a2ui/spatializer` and
+`WS /api/a2ui/spatializer/live` follow the same read convention. The browser
+starts following when the user opens that section. The server shares one
+loopback OSC reader and caches a read for one second across subscribers.
+A timed-out state dump stays outstanding for the current engine stream to
+avoid growing its OSC queue. A late response or a new engine stream allows a fresh query.
+In the preview, add `--spatializer-osc-port PORT` to connect to an already
+running local Spatializer. The normal Lab CLI takes the same option and
+defaults to `BEACON_OSC_PORT` or 57120.
 
 Pinned renderer candidate: official React and Web Core `0.16.1`. The package
 root uses the shared versioned processor, the v1 Basic catalog and declarative
@@ -80,21 +99,35 @@ before accepting untrusted surface documents.
 
 - **Weaver:** live configuration and revisioned actions using the existing
   SQLite session, history and preset validation. The time-scoped check used
-  the production Vite build and Chromium, on a disposable session.
+  the production Vite build and Chromium on a disposable session. Two
+  simultaneously subscribed browser tabs saw 0.69 and 0.68 arrive from the
+  other tab without reloading. The WebSocket test also shows edits made
+  through the ordinary configuration endpoint reaching both subscribers.
 - **HarMoCAP:** source status through the existing Weaver runtime snapshot.
   Camera, tracking and calibration actions still use their existing interfaces.
 - **Shaper:** runtime telemetry status through Weaver. Weaver's master action
   writes the desired mix configuration. Applied audio requires the existing
   Shaper path to acknowledge it and a receiving audio run to verify it.
 - **Rostro:** tracks and synthesizes within the browser tab. Its tab owns tuning
-  and trial state. Controls for it must use the same local state rather than
-  binding to the body preset. Its revision and assets are independent of a
-  runtime audio or camera check.
+  and trial state. At `/?mode=face&a2ui=1`, the A2UI tuning control delegates
+  to the same FaceApp operation as the original control. Chromium confirmed
+  40.4 → 40.5 → 40.4 Hz in both controls. An active trial locks tuning.
+  Camera consent, measurements, trials and the tab's local audio settings
+  remain under FaceApp custody. Cross-host facial tuning and device
+  acceptance still need a receiving design and test.
 - **Spatializer:** the installed engine has a contract-gated OSC snapshot
-  (`eaad56d9081d01c4a63646e0055b37b7`). Its actual controls, readiness and
-  grouped filter configuration are still to be connected and verified.
+  (`eaad56d9081d01c4a63646e0055b37b7`). Its A2UI surface reads master and
+  mix from the engine state dump. Protocol tests use a loopback responder.
+  Chromium also checked the unconfirmed state with no engine. A running
+  SuperCollider receiver, grouped filter controls and write authorization
+  still need verification.
 - **Guitar:** the separate controller owns board settings and power-on motor
   behavior. No motor actions are registered in the A2UI preview.
 
 Proyeccion owns the Three.js renderer. Holodeck owns its integration. Neither
 is an implementation dependency of the Weaver HTTP actions.
+
+The additional frozen-schema suite compared `PerceptionSettings.schema.json`
+to the installed Pydantic's output and failed on that pre-existing baseline
+contract. Both files and the assertion are unchanged from the Legion source
+cut. The focused Lab API, A2UI and rehearsal harness suites passed.
