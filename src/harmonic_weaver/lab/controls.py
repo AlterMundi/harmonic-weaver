@@ -1,8 +1,10 @@
 """Weaver operations shared by projections and direct domain clients."""
 from typing import Annotated, Literal
+import math
 
 from pydantic import Field
 
+from ..drivers.spatializer import SPATIALIZER_CONTROLS
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number, Preset
 from .store import RevisionConflict, SessionStore
 
@@ -97,3 +99,25 @@ def apply_control(store: SessionStore, command: Command, runtime=None):
             raise ValueError("Esa voz ya no pertenece al preset activo.")
         voice["gain"] = command.gain
     return store.edit(Preset.model_validate(document), command.revision)
+
+
+class SpatializerChange(Contract):
+    control: str = Field(max_length=8)
+    stream: str = Field(min_length=1, max_length=128)
+    expected: Number
+    target: Number
+
+
+def spatializer_controls(dump, *, writable):
+    values = dump["values"] if dump else {}
+    observed = {
+        control: value for control, (address, _, _) in SPATIALIZER_CONTROLS.items()
+        if isinstance(value := values.get(address), (float, int)) and math.isfinite(value)
+    }
+    confirmed = "master" in observed and "mix" in observed
+    return {
+        "confirmed": confirmed,
+        "writable": confirmed and writable,
+        "stream": dump["stream_id"] if confirmed else None,
+        "controls": observed if confirmed else {},
+    }

@@ -1,4 +1,4 @@
-"""Contract-gated, read-only OSC state from the existing Spatializer."""
+"""Contract-gated OSC state and bounded controls for the existing Spatializer."""
 from __future__ import annotations
 
 import math
@@ -13,7 +13,10 @@ SPATIALIZER_CONTRACT_ID = "eaad56d9081d01c4a63646e0055b37b7"
 SPATIALIZER_CONTROLS = {
     "master": ("/beacon/master", 0., 2.),
     "mix": ("/beacon/mix", 0., 1.),
-    **{f"q{band}": (f"/beacon/q/{band}", .01, 2.) for band in range(1, 13)},
+    **{f"{name}{band}": (f"/beacon/{name}/{band}", lower, upper)
+        for name, lower, upper, count in (
+            ("gain", 0., 3., 13), ("az", -180., 180., 13), ("dist", 0., 10., 13), ("q", .01, 2., 12)
+        ) for band in range(1, count + 1)},
 }
 
 

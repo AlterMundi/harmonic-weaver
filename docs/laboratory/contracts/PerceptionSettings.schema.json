@@ -82,6 +82,18 @@
       "minimum": 1,
       "title": "Camera Fps",
       "type": "integer"
+    },
+    "camera_rotation_degrees": {
+      "default": 0,
+      "description": "Clockwise rotation of live camera pixels before pose inference and preview. Video files keep their own display metadata.",
+      "enum": [
+        0,
+        90,
+        180,
+        270
+      ],
+      "title": "Camera Rotation Degrees",
+      "type": "integer"
     }
   },
   "required": [

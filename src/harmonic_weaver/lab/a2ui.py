@@ -1,6 +1,5 @@
 """A2UI 1.0 view of the same revisioned Weaver configuration used by the Lab."""
 import asyncio
-import math
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
@@ -11,7 +10,7 @@ from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIAL
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
 from .controls import (
     History, SetFaceFundamental, SetMaster, SetVideoPlaying, SetVoiceGain,
-    apply_control, controls_state,
+    SpatializerChange, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
 
@@ -74,19 +73,12 @@ class FaceEnvelope(Contract):
     action: FaceAction
 
 
-class SpatializerContext(Contract):
-    control: str = Field(max_length=6)
-    stream: str = Field(min_length=1, max_length=128)
-    expected: Number
-    target: Number
-
-
 class SpatializerAction(Contract):
     name: Literal["setSpatializerControl"]
     surfaceId: Literal["spatializer"]
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
-    context: SpatializerContext
+    context: SpatializerChange
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -266,15 +258,13 @@ def face_surface(tuning):
     return data, components
 
 
-def spatializer_surface(dump, *, writable):
-    values = dump["values"] if dump else {}
-    master = values.get("/beacon/master")
-    mix = values.get("/beacon/mix")
-    confirmed = all(isinstance(value, (float, int)) and math.isfinite(value) for value in (master, mix))
-    data = {"status": "Estado del motor confirmado" if confirmed else "Motor sin confirmar"}
+def spatializer_surface(state):
+    data = {"status": "Estado del motor confirmado" if state["confirmed"] else "Motor sin confirmar"}
     children = ["engine_status"]
     components = [{"id": "engine_status", "component": "Text", "text": path("status")}]
-    if confirmed:
+    values = state["controls"]
+    if state["confirmed"]:
+        master, mix = values["master"], values["mix"]
         data.update(master=master, mix=mix, masterLabel=f"Volumen maestro · {master:.0%}",
                     mixLabel=f"Mezcla espacial · {mix:.0%}")
         children.extend(["master_label", "mix_label"])
@@ -282,27 +272,43 @@ def spatializer_surface(dump, *, writable):
             {"id": "master_label", "component": "Text", "text": path("masterLabel")},
             {"id": "mix_label", "component": "Text", "text": path("mixLabel")},
         ])
-    if confirmed and writable:
-        data["stream"] = dump["stream_id"]
+    if state["writable"]:
+        data["stream"] = state["stream"]
         data["controls"] = {}
-        for control, (address, low, high) in SPATIALIZER_CONTROLS.items():
-            value = values.get(address)
-            if not isinstance(value, (float, int)) or not math.isfinite(value) or not low-1e-6 <= value <= high+1e-6:
+        groups = {"gains": [], "position": [], "filters": []}
+        for control, value in values.items():
+            _, low, high = SPATIALIZER_CONTROLS[control]
+            if not low-1e-6 <= value <= high+1e-6:
                 continue
-            label = {"master": "Volumen del espacializador", "mix": "Mezcla espacial"}.get(
-                control, f"Ancho de banda · banda {control[1:]}")
+            kind = control.rstrip("0123456789")
+            band = control[len(kind):]
+            label, group, divisions = {
+                "master": ("Volumen del espacializador", None, 100),
+                "mix": ("Mezcla espacial", None, 100),
+                "gain": (f"Ganancia · banda {band}", "gains", 20),
+                "az": (f"Azimut · banda {band} (°)", "position", 1),
+                "dist": (f"Distancia · banda {band}", "position", 10),
+                "q": (f"Ancho de banda · banda {band}", "filters", 1000),
+            }[kind]
             data["controls"][control] = {"observed": value, "desired": min(high, max(low, value))}
             component_id = f"adjust_{control}"
-            children.append(component_id)
+            (groups[group] if group else children).append(component_id)
             components.extend([
                 {"id": component_id, "component": "Column", "children": [control, f"apply_{control}"]},
                 {"id": control, "component": "Slider", "label": label, "min": low, "max": high,
-                 "steps": round((high-low)*(1000 if control.startswith("q") else 100)),
-                 "value": path(f"controls/{control}/desired")},
+                 "steps": round((high-low)*divisions), "value": path(f"controls/{control}/desired")},
                 *button(f"apply_{control}", f"Aplicar · {label}", "setSpatializerControl", revision=False,
                         control=control, stream=path("stream"),
                         expected=path(f"controls/{control}/observed"), target=path(f"controls/{control}/desired")),
             ])
+        tabs = []
+        for group, title in (("gains", "Ganancias"), ("position", "Posición"), ("filters", "Filtros")):
+            if groups[group]:
+                tabs.append({"title": title, "child": group})
+                components.append({"id": group, "component": "Column", "children": groups[group]})
+        if tabs:
+            children.append("bands")
+            components.append({"id": "bands", "component": "Tabs", "tabs": tabs})
     components.insert(0, {"id": "root", "component": "Column", "children": children})
     return data, components
 
@@ -316,10 +322,19 @@ def initial_message(surface_id, data, components):
 def live_changes(surface_id, before, after):
     previous_data, previous_components = before
     data, components = after
-    if data.get("revision") != previous_data.get("revision") or data.keys() != previous_data.keys():
+    if (data.get("revision") != previous_data.get("revision") or data.keys() != previous_data.keys()
+            or data.get("stream") != previous_data.get("stream")):
         entries = [("/", data)]
     else:
-        entries = [(f"/{key}", value) for key, value in data.items() if previous_data[key] != value]
+        entries = []
+        for key, value in data.items():
+            if previous_data[key] == value:
+                continue
+            if surface_id == "spatializer" and key == "controls" and value.keys() == previous_data[key].keys():
+                entries.extend((f"/controls/{control}", setting) for control, setting in value.items()
+                               if previous_data[key][control] != setting)
+            else:
+                entries.append((f"/{key}", value))
     messages = [
         {"version": "1.0", "updateDataModel": {"surfaceId": surface_id, "path": pointer, "value": value}}
         for pointer, value in entries
@@ -355,7 +370,8 @@ async def project(websocket: WebSocket, local_request, surface_id, read, interva
 
 def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None, local_request,
            runtime=None, spatializer_write=False):
-    endpoints = APIRouter(prefix="/api/a2ui")
+    endpoints = APIRouter()
+    native = APIRouter()
 
     @endpoints.get("/weaver")
     def read_surface():
@@ -388,25 +404,40 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
             raise HTTPException(409, str(exc)) from exc
         return initial_message("rostro", *face_surface(tuning))
 
-    def read_spatializer_surface():
-        return spatializer_surface(spatializer.read() if spatializer else None, writable=spatializer_write)
+    def spatializer_state():
+        return spatializer_controls(spatializer.read() if spatializer else None, writable=spatializer_write)
 
-    @endpoints.post("/spatializer/actions")
-    def write_spatializer(envelope: SpatializerEnvelope):
+    def change_spatializer(command: SpatializerChange):
         if not spatializer_write or spatializer is None:
             raise HTTPException(403, "Este laboratorio accede a Spatializer en modo lectura.")
-        action = envelope.action
-        context = action.context
-        if context.control not in SPATIALIZER_CONTROLS or action.sourceComponentId != f"apply_{context.control}":
+        if command.control not in SPATIALIZER_CONTROLS:
             raise ValueError("El control no pertenece al espacializador.")
         try:
-            dump = spatializer.change(context.control, stream=context.stream, expected=context.expected,
-                                     target=context.target)
+            dump = spatializer.change(command.control, stream=command.stream, expected=command.expected,
+                                      target=command.target)
         except BeaconStateChanged as exc:
             raise HTTPException(409, "Ese control cambió en otra interfaz.") from exc
         except OSError as exc:
             raise HTTPException(503, "Spatializer no confirmó el cambio.") from exc
-        return initial_message("spatializer", *spatializer_surface(dump, writable=True))
+        return spatializer_controls(dump, writable=True)
+
+    @native.get("/api/lab/spatializer/controls")
+    def read_spatializer_domain():
+        return JSONResponse(spatializer_state(), headers={"Cache-Control": "no-store"})
+
+    @native.post("/api/lab/spatializer/controls")
+    def write_spatializer_domain(command: SpatializerChange):
+        return change_spatializer(command)
+
+    def read_spatializer_surface():
+        return spatializer_surface(spatializer_state())
+
+    @endpoints.post("/spatializer/actions")
+    def write_spatializer(envelope: SpatializerEnvelope):
+        action = envelope.action
+        if action.sourceComponentId != f"apply_{action.context.control}":
+            raise ValueError("El control no pertenece al espacializador.")
+        return initial_message("spatializer", *spatializer_surface(change_spatializer(action.context)))
 
     @endpoints.get("/spatializer")
     def read_spatializer():
@@ -428,4 +459,5 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
             }, status_code=409)
         return update_messages(snapshot())
 
-    return endpoints
+    native.include_router(endpoints, prefix="/api/a2ui")
+    return native

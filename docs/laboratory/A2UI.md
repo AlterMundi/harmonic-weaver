@@ -20,11 +20,16 @@ That is a launcher provenance pin. The branch preview uses the actual Weaver
 HTTP app and an ephemeral session without the workstation launcher, Shaper,
 camera, guitar controller or audio backend. The Rostro source subtree matches
 the installed Rostro source cut. Legion also had a local change to a historical
-HarMoCAP metrics report.
+HarMoCAP metrics report. Read-only environment verification on Legion
+found Python 3.12.13, Pydantic 2.13.4, FastAPI 0.115.14, NumPy 2.5.1 and
+SciPy 1.18.0 in Weaver's installed environment. Shaper's separate environment contains Python
+3.13.5 with Pydantic 2.13.4, FastAPI 0.140.0, NumPy 2.4.6 and SciPy 1.18.0.
+The combined offline qualification loads both packages under Python 3.12
+and does not replace either existing virtual environment.
 
 ## Run the Weaver journey
 
-From a checkout containing this branch:
+From a checkout containing this branch, create a worktree once. Reuse it on subsequent runs.
 
 ```sh
 git worktree add ../harmonic-weaver-a2ui harmonic-lab-a2ui
@@ -143,8 +148,16 @@ In the preview, add `--spatializer-osc-port PORT` to connect to an already
 running local Spatializer. The normal Lab CLI takes the same option and
 defaults to `BEACON_OSC_PORT` or 57120. Add `--a2ui-spatializer-write`
 to either launcher to enable the selected engine's master, wet/dry mix and
-bandwidth controls. The event names an allowlisted control and the last
-observed value from that engine stream. A fresh OSC dump checks both
+per-band gain, azimuth, distance and bandwidth controls. Controls are grouped
+in the Basic Catalog tabs. An edit only updates its own control in subscribed
+projections, preserving a draft for another band or parameter.
+
+A direct client can read `GET /api/lab/spatializer/controls` and post
+`{ "control": "gain6", "stream": "<current stream>", "expected": 1.25,
+"target": 1.5 }` to the same path. Use the stream and current field value
+returned by the read. The command uses the same allowlist, permissions and
+receiving confirmation as the A2UI event. Both name the control and last
+observed value from the same engine stream. A fresh OSC dump checks both
 before the write. The response requires a second dump confirming the target.
 Normal A2UI writers serialize those exchanges. The installed native OSC
 engine does not expose atomic compare-and-set with independent legacy OSC
@@ -222,21 +235,41 @@ control.
   unverified.
 - **Spatializer:** the installed engine has a contract-gated OSC snapshot
   (`eaad56d9081d01c4a63646e0055b37b7`). Its A2UI surface reads master and
-  mix from the engine state dump, with opt-in writes to those and the twelve
-  bandwidth controls. Protocol tests verified an actual loopback datagram,
-  stale-value refusal and readback projected to another subscriber. In
+  mix from the engine state dump, with opt-in writes for master, mix, gain,
+  azimuth and distance on all thirteen bands and bandwidth on the twelve
+  filtered bands. Protocol tests verified a loopback datagram, stale-value
+  refusal and readback projected to another subscriber. In
   Chromium, band 6 moved from 0.249 to 0.248 and the second view read the
-  confirmed value from the OSC fixture. A running SuperCollider receiver and listening with the installed grouped
-  filters still need verification.
+  confirmed value from the OSC fixture. The real receiver result is
+  recorded below.
 - **Guitar:** the separate controller owns board settings and power-on motor
   behavior. No motor actions are registered in the A2UI preview.
+
+### Spatializer engine qualification
+
+The installed Spatializer source cut ran on SuperCollider 3.13.0 with
+grouped 40.4 Hz filters and ATK 5.0.7
+(`b4dd8ca5eeac4558690d71697a5f9e3bf8ba2fe0`). The four Listen 1002 stereo
+HRIR files at 48 kHz and 512 samples matched the copies used on Legion.
+[ATK kernel distribution](https://www.ambisonictoolkit.net/download/kernels/).
+
+The qualification process used an isolated network and a separate JACK
+dummy server. No physical devices were present. The real OSC handshake
+returned all 68 state values. A direct command changed band 6 from
+approximately 0.1667 to 0.1200 reciprocal Q. An A2UI action changed its
+azimuth from 0° to 17°. Both values arrived on the live subscription, and
+a stale write returned 409. Chromium used the same engine to change band 6
+gain from 1.30 to 1.35, then read azimuth and filter width from the other
+tabs at a 390 px viewport. This qualifies the running control path. Actual
+guitar and microphone input, physical output and listening remain receiving
+checks.
 
 Proyeccion owns the Three.js renderer, and its actual implementation passed
 the Weaver round trip. Holodeck owns the receiving integration. It still
 needs to bind its selected Lab resource and receiving permissions. Neither
 application is a dependency of the Weaver HTTP actions.
 
-The additional frozen-schema suite compared `PerceptionSettings.schema.json`
-to the installed Pydantic's output and failed on that pre-existing baseline
-contract. The affected schema and its PerceptionSettings definition are unchanged
-from the Legion source cut. The focused Lab API, A2UI and rehearsal harness suites passed.
+The pinned Legion source had a stale generated PerceptionSettings schema.
+This branch regenerates the existing camera-rotation field in that artifact
+using the maintained exporter. The camera setting and its runtime validation
+come from the baseline definition.

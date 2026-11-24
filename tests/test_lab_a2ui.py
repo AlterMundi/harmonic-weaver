@@ -199,6 +199,8 @@ def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path):
 
     contract = SPATIALIZER_CONTRACT_ID
     address = "/beacon/q/6"
+    band_gain = "/beacon/gain/6"
+    domain = "/api/lab/spatializer/controls"
 
     def envelope(*, expected, target):
         return {"version": "1.0", "action": {
@@ -212,6 +214,9 @@ def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path):
 
     with TestClient(create_app(tmp_path / "read-only"), base_url="http://127.0.0.1") as client:
         assert write(client, 0.25, 0.125).status_code == 403
+        assert client.post(domain, json={
+            "control": "q6", "stream": "stream", "expected": .25, "target": .125,
+        }).status_code == 403
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as engine, ThreadPoolExecutor(1) as worker:
         engine.bind(("127.0.0.1", 0))
@@ -222,7 +227,7 @@ def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path):
             assert peer is None or source == peer
             return decode_bundle(packet), source
 
-        def dump(value, seq, peer=None):
+        def dump(value, seq, peer=None, gain=1.25):
             hello, source = receive(peer)
             assert hello == [("/beacon/hello/request", [])]
             engine.sendto(encode_message("/beacon/hello",
@@ -234,6 +239,7 @@ def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path):
                 encode_message("/beacon/master", [0.75]),
                 encode_message("/beacon/mix", [0.5]),
                 encode_message(address, [value]),
+                encode_message(band_gain, [gain]),
                 encode_message("/beacon/state/end", ["stream", seq]),
             ]), source)
             return source
@@ -244,6 +250,10 @@ def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path):
             change, _ = receive(peer)
             assert change == [(address, [0.125])]
             dump(0.125, 2, peer)
+            dump(0.125, 2, peer)
+            change, _ = receive(peer)
+            assert change == [(band_gain, [1.5])]
+            dump(0.125, 3, peer, gain=1.5)
 
         observed = worker.submit(instrument)
         app = create_app(tmp_path / "write", spatializer_osc_port=engine.getsockname()[1], spatializer_write=True)
@@ -257,6 +267,16 @@ def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path):
             with client.websocket_connect("ws://127.0.0.1/api/a2ui/spatializer/live") as peer:
                 current = peer.receive_json()[0]["createSurface"]["dataModel"]["controls"]["q6"]
                 assert current == projected
+                state = client.get(domain).json()
+                assert state["controls"]["gain6"] == 1.25
+                action = {"control": "gain6", "stream": state["stream"], "expected": 1.25, "target": 1.5}
+                assert client.post(domain, json={**action, "control": "record"}).status_code == 422
+                written = client.post(domain, json=action)
+                assert written.status_code == 200
+                assert written.json()["controls"]["gain6"] == 1.5
+                updates = peer.receive_json()
+                assert [message["updateDataModel"]["path"] for message in updates] == ["/controls/gain6"]
+                assert updates[0]["updateDataModel"]["value"]["observed"] == 1.5
         observed.result()
 
 
