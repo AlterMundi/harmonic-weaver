@@ -11,14 +11,16 @@
 .a2ui-lab > section {
   padding: 1rem;
   margin-block-end: 1rem;
-  background: #f6f6f8;
-  color: #171822;
+  background: #101a25;
+  border: 1px solid #23313e;
+  color: #d8e5e9;
   border-radius: .75rem;
 }
 
 .face-a2ui-tuning {
   padding: 1rem;
   border-radius: .75rem;
-  background: #f6f6f8;
-  color: #171822;
+  background: #101a25;
+  border: 1px solid #23313e;
+  color: #d8e5e9;
 }
