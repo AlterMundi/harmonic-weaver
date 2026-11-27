@@ -289,7 +289,8 @@ stale-session rejection using the installed Legion agent. A Chromium fixture
 used the Holodeck renderer and actual A2UI gateway with local transport in
 place of SSH. After a successful live write, it showed the ended session in
 place and requested the same session on reconnect. This client change is
-recorded as Holodeck `37c6e3b` and awaits the next protected room release.
+recorded as Holodeck `37c6e3b` and is served in protected release
+`d35a9404d82b`. The protected browser bundle was compared byte for byte.
 Authenticated room and physical signal verification remain pending.
 
 The `router` A2UI surface talks to the same Stage factory as the native
@@ -299,10 +300,14 @@ and disable an existing route against the active Stage revision. It can
 also create an empty scene or duplicate the active scene without activating
 the result. Stage stores those scenes for the life of the router process.
 The private name draft stays in the individual projection while confirmed
-scene changes reach other open projections. The full patchbay remains the
-editor for new routes and transforms. On Legion the ordinary launcher moved
-from stopped to ready,
-reused its running service, and switched a temporary empty scene through
+scene changes reach other open projections. Ruteos can prepare a
+single-input route in an inactive plain scene. Choices come from the Stage
+registry. The author supplies any required destination parameters. Stage
+validates the binding and normalizes differing ranges with the same
+`scale_range` used by the native patchbay. The full patchbay remains the
+editor for transforms, combined inputs and generated scene geometry. On
+Legion the ordinary launcher moved from stopped to ready, reused its
+running service, and switched a temporary empty scene through
 A2UI. The native Stage socket confirmed the change and the receiver
 refused the stale action. The test process exited and discarded the
 temporary scene. Holodeck release `8eaacabc7713` opens the independent
@@ -310,6 +315,15 @@ router from Weaver's table via **Abrir Ruteos**. The table reuses the same
 protected panel and makes availability depend on the selected workstation.
 The saved Legion profile still disables it. The remaining editor operations
 use the native Stage editor.
+
+The installed route authoring update on Legion used the existing HarMoCAP,
+MIDI, ECG, Beacon Spatializer and Shaper declarations in a disposable
+Stage. It committed `midi.modwheel` to Spatializer band 3 in an inactive
+scene, preserved the activation generation and rejected a stale write.
+The initial projection was 63,944 bytes, within the receiver's limit.
+Two Chromium views received the change and kept their own name drafts.
+No drivers or physical output were started. The receiving rollback is the
+reverse of `route-authoring.patch` in the router record.
 
 The November 27 authoring update was applied to the two Stage projection
 files in the existing Legion checkout after checking that the router was

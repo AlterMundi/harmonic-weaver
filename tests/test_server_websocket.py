@@ -112,6 +112,52 @@ def test_router_authors_inactive_scenes_in_the_native_stage():
     assert snapshot["stage"]["activation_generation"] == generation
 
 
+def test_router_prepares_a_route_from_stage_contracts_without_activating_it():
+    engine, recorder, *_ = ready_engine(channels={"modulation": (0.0, 2.0)})
+    engine.upsert_scene(scene(), engine.stage_revision)
+    engine.switch_scene("main", 1, engine.stage_revision)
+    engine.upsert_scene(scene("next"), engine.stage_revision)
+    generation = engine.snapshot(("stage",))["stage"]["activation_generation"]
+    outputs = tuple(recorder.records)
+
+    with TestClient(create_app(engine, runtime_mode="performance"), base_url="http://127.0.0.1") as client:
+        with client.websocket_connect("ws://127.0.0.1/api/a2ui/router/live") as live:
+            view = live.receive_json()[0]["createSurface"]
+            confirmed = view["dataModel"]["confirmed"]
+            choices = {c["id"]: c["options"] for c in view["components"] if c["component"] == "ChoicePicker"}
+            assert choices["route_scene"] == [{"label": "Next · 0 rutas", "value": "next"}]
+            assert {item["value"] for item in choices["route_input"]} == {"sensor.modulation"}
+            context = {"sessionId": confirmed["sessionId"], "revision": confirmed["revision"],
+                       "scene": ["next"], "input": ["sensor.modulation"],
+                       "destination": ["synth.voice_gain.gain"], "bindings": "N=3"}
+
+            def write(**fields):
+                return client.post("/api/a2ui/router/actions", json={"version": "1.0", "action": {
+                    "surfaceId": "router", "name": "createRoute", "sourceComponentId": "create_route",
+                    "timestamp": "2026-11-27T03:00:00Z", "context": {**context, **fields},
+                }})
+
+            assert write(scene=["main"]).status_code == 409
+            assert write(bindings="N=99").status_code == 422
+            assert write(bindings="N=2,N=3").status_code == 422
+            assert write(input=["sensor.unknown"]).status_code == 422
+            assert write().status_code == 200
+            assert write().status_code == 409
+            changes = live.receive_json()
+            picker = next(c for c in changes[1]["updateComponents"]["components"] if c["id"] == "route_scene")
+            assert picker["options"] == [{"label": "Next · 1 ruta", "value": "next"}]
+
+    state = engine.snapshot(("stage", "scenes"))
+    draft = next(item for item in state["scenes"] if item["scene_id"] == "next")
+    route_written, = draft["routes"]
+    assert route_written["destination"]["bindings"] == {"N": 3}
+    assert route_written["transforms"] == [{"type": "scale_range", "in": [0.0, 2.0],
+                                           "out": [0.0, 1.0], "clamp": True}]
+    assert state["stage"]["active_scene_id"] == "main"
+    assert state["stage"]["activation_generation"] == generation
+    assert tuple(recorder.records) == outputs
+
+
 def test_websocket_handshake_snapshot_and_route_create_event_round_trip() -> None:
     engine, _recorder, _source, _instrument = ready_engine()
     engine.upsert_scene(scene(routes=[]), engine.stage_revision)

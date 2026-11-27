@@ -1,6 +1,7 @@
 """A2UI controls backed by the headless Weaver Stage."""
 
 from hashlib import sha256
+import re
 from time import time_ns
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -49,13 +50,20 @@ class DuplicateScene(SelectScene):
     sceneName: SceneName
 
 
+class CreateRoute(StageRevision):
+    scene: tuple[Identity]
+    input: tuple[Identity]
+    destination: tuple[Identity]
+    bindings: str = Field(strict=True, max_length=256)
+
+
 class RouterAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: Literal["selectScene", "setRouteEnabled", "createScene", "duplicateScene"]
+    name: Literal["selectScene", "setRouteEnabled", "createScene", "duplicateScene", "createRoute"]
     surfaceId: Literal["router"]
     sourceComponentId: Identity
     timestamp: AwareDatetime
-    context: SelectScene | SetRouteEnabled | CreateScene | DuplicateScene
+    context: SelectScene | SetRouteEnabled | CreateScene | DuplicateScene | CreateRoute
 
 
 class RouterEnvelope(BaseModel):
@@ -79,6 +87,59 @@ def button(components, children, identifier, text, operation, **context):
     ])
 
 
+def route_catalog(state):
+    inputs = {
+        f"{source['source_id']}.{channel['name']}": channel['range']
+        for source in state['sources'] if source['kind'] == 'external' and source['gate_state'] != 'incompatible'
+        for channel in source['channel_specs']
+    }
+    destinations = {
+        f"{instrument['instrument_id']}.{capability['name']}.{argument['name']}": (
+            instrument['instrument_id'], capability['name'], argument, capability['parameters'],
+        )
+        for instrument in state['instruments'] if instrument['gate_state'] != 'incompatible'
+        for capability in instrument['capabilities'] if capability.get('write') is True
+        for argument in capability['arguments'] if 'range' in argument
+    }
+    return inputs, destinations
+
+
+def author_route_controls(components, children, scenes, inputs, destinations):
+    if not scenes:
+        return
+    if not inputs or not destinations:
+        children.append("route_unavailable")
+        components.append({"id": "route_unavailable", "component": "Text",
+                           "text": "Para agregar una ruta, esta sesión necesita una entrada y un destino registrados."})
+        return
+
+    def picker(identifier, label, values):
+        children.append(identifier)
+        components.append({"id": identifier, "component": "ChoicePicker", "label": label, "filterable": True,
+                           "variant": "mutuallyExclusive",
+                           "value": path(f"draft/{identifier}"),
+                           "options": [{"value": value, "label": name} for value, name in values]})
+
+    def destination_label(key, parameters):
+        values = ', '.join(f"{name}={spec['bounds'][0]}…{spec['bounds'][1]}" for name, spec in parameters.items())
+        return f"{key} ({values})" if values else key
+
+    def scene_label(scene):
+        count = len(scene['routes'])
+        return f"{scene['name']} · {count} {'ruta' if count == 1 else 'rutas'}"
+
+    picker("route_scene", "Escena inactiva", ((s['scene_id'], scene_label(s)) for s in scenes))
+    picker("route_input", "Entrada", ((key, key) for key in inputs))
+    picker("route_destination", "Destino", ((key, destination_label(key, entry[3])) for key, entry in destinations.items()))
+    children.append("route_bindings")
+    bindings = path("draft/routeBindings")
+    components.append({"id": "route_bindings", "component": "TextField",
+                       "label": "Parámetros del destino, por ejemplo N=3", "value": bindings})
+    button(components, children, "create_route", "Agregar ruta a la escena", "createRoute",
+           scene=path("draft/route_scene"), input=path("draft/route_input"),
+           destination=path("draft/route_destination"), bindings=bindings)
+
+
 def stage_view(stage, state, revision):
     active = state["stage"]["active_scene_id"]
     scenes, routes = state["scenes"], state["routes"]
@@ -87,7 +148,8 @@ def stage_view(stage, state, revision):
                  "runtimeMode": stage.runtime_mode,
                  "activeScene": scene["name"] if scene else "Sin escena activa",
                  "status": "Salidas en pausa de seguridad" if state["stage"]["panic"]["active"] else "Ruteo disponible"}
-    data = {"confirmed": confirmed, "draft": {"sceneName": ""}}
+    data = {"confirmed": confirmed, "draft": {"sceneName": "", "route_scene": [], "route_input": [],
+                                               "route_destination": [], "routeBindings": ""}}
     children = ["stage_mode", "active_scene", "status"]
     components = [
         {"id": "root", "component": "Column", "children": children},
@@ -122,6 +184,7 @@ def stage_view(stage, state, revision):
                text + (route.get("label") or route_id)[:100], "setRouteEnabled",
                sceneId=active, routeId=route_id, routeVersion=route["route_version"],
                enabled=not route["enabled"])
+    author_route_controls(components, children, [s for s in inactive_scenes if 'routes' in s], *route_catalog(state))
     if len(inactive_scenes) > SCENE_LIMIT or len(routes) > ROUTE_LIMIT:
         children.append("patchbay")
         components.append({"id": "patchbay", "component": "Text",
@@ -133,7 +196,7 @@ def create_stage_router(stage):
     router = APIRouter(prefix="/api/a2ui/router")
 
     def snapshot():
-        return stage.engine.snapshot_transaction(("stage", "scenes", "routes"))[:2]
+        return stage.engine.snapshot_transaction(("stage", "scenes", "routes", "sources", "instruments"))[:2]
 
     def current():
         return stage_view(stage, *snapshot())
@@ -199,6 +262,10 @@ def create_stage_router(stage):
                         or scene["scene_version"] != ctx.sceneVersion):
                     raise HTTPException(409, "La escena activa cambió.")
                 publish_scene(stage, revision, ctx.sceneName, template=scene)
+            elif change.name == "createRoute" and isinstance(ctx, CreateRoute):
+                if change.sourceComponentId != "create_route":
+                    raise HTTPException(422, "El control no corresponde a la creación de rutas.")
+                publish_route(stage, state, revision, ctx)
             else:
                 raise HTTPException(422, "La acción no corresponde al ruteo.")
         except WeaverError as exc:
@@ -218,3 +285,37 @@ def publish_scene(stage, revision, name, *, template=None):
     scene.update(scene_id=f"scene-{uuid4().hex}", scene_version=1, name=name,
                  created_at_us=timestamp, updated_at_us=timestamp)
     stage.command("scene.upsert", {"scene": scene, "expected_stage_revision": revision})
+
+
+def publish_route(stage, state, revision, context):
+    scene_id, = context.scene
+    scene = next((s for s in state['scenes'] if s['scene_id'] == scene_id), None)
+    if scene is None or 'routes' not in scene or scene_id == state['stage']['active_scene_id']:
+        raise HTTPException(409, "Elegí una escena de ruteos inactiva.")
+    inputs, destinations = route_catalog(state)
+    source, = context.input
+    destination, = context.destination
+    if source not in inputs or destination not in destinations:
+        raise HTTPException(422, "La entrada o el destino ya no está disponible.")
+    instrument, capability, argument, parameters = destinations[destination]
+    bindings = {}
+    if context.bindings.strip():
+        for entry in context.bindings.split(','):
+            match = re.fullmatch(r'\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*(-?[0-9]{1,10})\s*', entry)
+            if not match or match[1] in bindings:
+                raise HTTPException(422, "Revisá los parámetros del destino.")
+            bindings[match[1]] = int(match[2])
+    if bindings.keys() != parameters.keys() or any(
+        not spec['bounds'][0] <= bindings[name] <= spec['bounds'][1] for name, spec in parameters.items()
+    ):
+        raise HTTPException(422, "Completá los parámetros dentro del rango del destino.")
+    source_range, destination_range = inputs[source], argument['range']
+    transforms = [] if source_range == destination_range else [
+        {"type": "scale_range", "in": source_range, "out": destination_range, "clamp": True},
+    ]
+    route = {"route_id": f"route-{uuid4().hex}", "route_version": 1, "enabled": True,
+             "label": f"{source} → {destination}", "inputs": [{"channel": source}], "transforms": transforms,
+             "destination": {"instrument_id": instrument, "capability": capability, "argument": argument['name'],
+                             "bindings": bindings},
+             "validity": {"held": "accept", "min_confidence": 0, "invalid": "suppress"}}
+    stage.command("route.create", {"scene_id": scene_id, "route": route, "expected_stage_revision": revision})
