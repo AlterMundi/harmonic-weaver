@@ -189,10 +189,14 @@ class StopCapture(SessionTarget):
     capture_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
+CaptureProfileEdition = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,79}:[a-f0-9]{64}$")]
+
+
 class PrepareTakePreview(SessionTarget):
     action: Literal["prepareTakePreview"] = "prepareTakePreview"
     take_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     previous_export_id: str | None = Field(pattern=r"^[a-f0-9]{32}$")
+    profile_edition: CaptureProfileEdition | None = None
 
 
 class CancelTakeExport(SessionTarget):
@@ -333,7 +337,11 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         with capture.lock:
             if capture.recording_active():
                 raise ValueError("Terminá la toma en curso antes de preparar el video.")
-            return exports.start(command.take_id, {"browser_preview": True}, reuse_preview=True,
+            settings = {}
+            if command.profile_edition is not None:
+                profile_id, version = command.profile_edition.split(":", 1)
+                settings = store.load_capture_profile(profile_id, expected_version=version).export.model_dump()
+            return exports.start(command.take_id, {**settings, "browser_preview": True}, reuse_preview=True,
                                  expected_export_id=command.previous_export_id)
     if isinstance(command, (StartCapture, StopCapture)):
         if capture is None:

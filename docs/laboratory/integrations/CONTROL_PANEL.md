@@ -116,6 +116,25 @@ patch for presets and performance passed an apply check against the
 current Legion checkout. The installed audio engine was still running;
 no receiver files were changed.
 
+## HarMoCAP export profiles
+
+The qualified HarMoCAP source projects the existing capture-profile library
+into **Perfil de exportación** when there is a take that can be prepared.
+**Preparar MP4** uses the profile's export settings and the existing exporter.
+The selected edition is checked before the exporter starts. An intervening
+profile edit invalidates the action. Older clients and **Estándar** use the
+existing 720p at 30 fps default. The selector applies only to export settings
+and selecting it does not start a job. The completed preparation shows the
+dimensions and frame rate from its export report.
+
+The native Three.js table submitted one protected-format action through the
+local gateway and fixed agent. The separate web A2UI client received the
+confirmed 320 × 180 at 25 fps result. FFprobe confirmed the generated MP4's
+actual dimensions and frame rate. The regression suite covered stale
+editions, default compatibility and exact reuse. The source is qualified
+against a disposable synthetic take. Legion SSH returned no route and this
+increment is pending installation on the receiving workstation.
+
 ## Existing services, one receiving writer
 
 The Home HTTP service uses its existing deployment capability and access checks;

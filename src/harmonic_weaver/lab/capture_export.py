@@ -366,8 +366,15 @@ class CaptureExports:
                 status = "cancelling" if status == "rendering" else "cancelled"
             if status == "complete" and not self._ready_preview(self.job):
                 status = "mkv_ready"
+            settings = self.job.get("settings") or {}
+            video_format = {key: settings.get(key) for key in ("width", "height", "fps")}
+            if status not in {"complete", "mkv_ready"} or not all(
+                type(value) is int for value in video_format.values()
+            ):
+                video_format = None
             return {"id": self.job.get("id"), "take_id": self.job.get("capture_id"), "status": status,
-                    "ready_take_ids": [ident for ident in take_ids if ident in self.preview_takes]}
+                    "ready_take_ids": [ident for ident in take_ids if ident in self.preview_takes],
+                    "video_format": video_format}
     def close(self):
         self.cancelled.set()
         if self.thread:self.thread.join()

@@ -182,6 +182,47 @@ def test_harmocap_prepares_and_reuses_a_private_native_preview(tmp_path):
             assert action("prepareTakePreview", "prepare_preview", **target).status_code == 200
             assert [job["id"] for job in client.get("/api/capture-exports/jobs").json()] == [export_id]
 
+            profile = {"id": "quick-review", "name": "Ensayo", "export": {"width": 320, "height": 180, "fps": 24}}
+            assert client.post("/api/capture-profiles", json=profile).status_code == 200
+            selector = next(c for c in initial()["components"] if c["id"] == "export_profile")
+            default, saved = selector["options"]
+            assert default["value"] == "default"
+            assert saved["label"] == "Ensayo"
+            assert saved["value"].startswith("quick-review:")
+            stale = saved["value"]
+            profile["export"]["fps"] = 25
+            assert client.post("/api/capture-profiles", json=profile).status_code == 200
+            assert action("prepareTakePreview", "prepare_preview", **target, exportProfile=[stale]).status_code == 409
+            assert [job["id"] for job in client.get("/api/capture-exports/jobs").json()] == [export_id]
+            edition = next(c["options"][1]["value"] for c in initial()["components"] if c["id"] == "export_profile")
+            assert edition != stale
+            assert action("prepareTakePreview", "prepare_preview", **target, exportProfile=[edition]).status_code == 200
+
+            deadline = monotonic() + 12
+            while monotonic() < deadline:
+                view = initial()["dataModel"]
+                if view["exportStatus"].startswith("Video MP4 listo") and view["exportId"] != export_id:
+                    break
+                sleep(.03)
+            else:
+                pytest.fail("The profiled preview did not become ready")
+            jobs = client.get("/api/capture-exports/jobs").json()
+            profiled = next(job for job in jobs if job["id"] == view["exportId"])
+            assert {key: profiled["settings"][key] for key in ("width", "height", "fps", "browser_preview")} == {
+                "width": 320, "height": 180, "fps": 25, "browser_preview": True,
+            }
+            assert next(c["text"] for c in initial()["components"] if c["id"] == "export_video_format") == "320 × 180 · 25 fps"
+            assert client.get(f"/api/capture-exports/{profiled['id']}/artifacts/preview.mp4").status_code == 200
+            stream = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height,r_frame_rate", "-of", "json",
+                str(Path(profiled["directory"]) / "preview.mp4"),
+            ]))["streams"][0]
+            assert stream == {"width": 320, "height": 180, "r_frame_rate": "25/1"}
+            target["previousExportId"] = profiled["id"]
+            assert action("prepareTakePreview", "prepare_preview", **target, exportProfile=[edition]).status_code == 200
+            assert {job["id"] for job in client.get("/api/capture-exports/jobs").json()} == {export_id, profiled["id"]}
+
 
 
 def test_export_restart_marks_rendering_interrupted(tmp_path):

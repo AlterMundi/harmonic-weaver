@@ -339,6 +339,16 @@ class SessionStore:
         return sorted([CaptureProfile.model_validate_json(row[0]).model_dump() for row in rows],
                       key=lambda p:(p['name'].casefold(),p['id']))
 
+    def capture_profile_choices(self):
+        with self._lock:
+            rows = self._db.execute(
+                """SELECT id, json_extract(payload, '$.name') AS name, payload
+                   FROM settings WHERE id LIKE 'capture_profile:%'
+                   ORDER BY name COLLATE NOCASE, id LIMIT 64"""
+            ).fetchall()
+        return [{"label": name, "value": f"{key.removeprefix('capture_profile:')}:{sha256(payload.encode()).hexdigest()}"}
+                for key, name, payload in rows]
+
     def save_capture_profile(self, profile):
         from .capture_profiles import CaptureProfile
         profile=CaptureProfile.model_validate(profile)
@@ -347,10 +357,12 @@ class SessionStore:
                              ('capture_profile:'+profile.id,profile.model_dump_json()))
         return profile.model_dump()
 
-    def load_capture_profile(self, ident):
+    def load_capture_profile(self, ident, *, expected_version=None):
         from .capture_profiles import CaptureProfile
         with self._lock:
             row=self._db.execute("SELECT payload FROM settings WHERE id=?",('capture_profile:'+ident,)).fetchone()
+        if expected_version is not None and (row is None or sha256(row[0].encode()).hexdigest() != expected_version):
+            raise RevisionConflict("El perfil de captura cambió en otra interfaz.")
         if row is None:raise KeyError(ident)
         return CaptureProfile.model_validate_json(row[0])
 

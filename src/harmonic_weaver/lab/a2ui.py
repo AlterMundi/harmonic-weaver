@@ -13,6 +13,7 @@ from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain, SetShaperOutput,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StartIndexedCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
+    CaptureProfileEdition,
     CopyTakeExport, VerifyTakeCopy,
     ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl, MarkPerformance, MarkObservation,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
@@ -180,6 +181,7 @@ class PrepareTakeContext(Contract):
     sessionId: str = Field(min_length=1, max_length=128)
     selectedTake: list[str] = Field(min_length=1, max_length=1)
     previousExportId: str = Field(max_length=32)
+    exportProfile: list[Literal["default"] | CaptureProfileEdition] = Field(default_factory=list, max_length=1)
 
 
 class CancelExportContext(Contract):
@@ -510,7 +512,7 @@ EXPORT_STATUS = {"rendering": "Preparando el video…", "cancelling": "Canceland
                  "cancelled": "Preparación cancelada. La toma original sigue en el equipo."}
 
 
-def take_controls(takes, export, recording):
+def take_controls(takes, export, recording, profiles=()):
     children = ["takes_title"]
     section = [{"id": "takes", "component": "Column", "children": children},
                {"id": "takes_title", "component": "Text", "text": "Tomas recientes"}]
@@ -537,19 +539,31 @@ def take_controls(takes, export, recording):
         if export_take:
             children.append("export_take")
             section.append({"id": "export_take", "component": "Text", "text": export_take})
+        if video_format := export.get("video_format"):
+            children.append("export_video_format")
+            section.append({"id": "export_video_format", "component": "Text",
+                            "text": f"{video_format['width']} × {video_format['height']} · {video_format['fps']} fps"})
     if export["status"] == "rendering":
         children.append("cancel_export")
         section.extend(button("cancel_export", "Cancelar preparación", "cancelTakeExport", revision=False,
                               sessionId=path("sessionId"), exportId=path("exportId")))
     elif available and not recording and export["status"] != "cancelling":
         data["selectedTake"] = [available[0]["value"]] if len(available) == 1 else []
-        children.extend(["take_choice", "prepare_preview"])
-        section.extend([
-            {"id": "take_choice", "component": "ChoicePicker", "label": "Toma para preparar como MP4",
-             "variant": "mutuallyExclusive", "value": path("selectedTake"), "options": available},
-            *button("prepare_preview", "Preparar MP4", "prepareTakePreview", revision=False,
-                    sessionId=path("sessionId"), selectedTake=path("selectedTake"), previousExportId=path("exportId")),
-        ])
+        children.append("take_choice")
+        section.append({"id": "take_choice", "component": "ChoicePicker", "label": "Toma para preparar como MP4",
+                        "variant": "mutuallyExclusive", "value": path("selectedTake"), "options": available})
+        selection = {}
+        if profiles:
+            data["exportProfile"] = ["default"]
+            selection["exportProfile"] = path("exportProfile")
+            children.append("export_profile")
+            section.append({"id": "export_profile", "component": "ChoicePicker", "label": "Perfil de exportación",
+                            "variant": "mutuallyExclusive", "value": path("exportProfile"),
+                            "options": [{"value": "default", "label": "Estándar · 720p · 30 fps"}, *profiles]})
+        children.append("prepare_preview")
+        section.extend(button("prepare_preview", "Preparar MP4", "prepareTakePreview", revision=False,
+                              sessionId=path("sessionId"), selectedTake=path("selectedTake"),
+                              previousExportId=path("exportId"), **selection))
     return data, section
 
 
@@ -668,7 +682,8 @@ def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbo
         children.append("recording")
         if "takes" in capture:
             take_data, section = take_controls(capture["takes"], capture["export"],
-                                                capture["status"] in {"starting", "recording", "stopping"})
+                                                capture["status"] in {"starting", "recording", "stopping"},
+                                                capture.get("export_profiles", ()))
             data.update(take_data)
             components.extend(section)
             children.append("takes")
@@ -993,7 +1008,9 @@ def domain_command(action: Action):
             return SavePresetCopy(**target, name=context.name)
         raise ValueError("El control no corresponde a la biblioteca de presets.")
     if pair == ("prepareTakePreview", "prepare_preview") and isinstance(context, PrepareTakeContext):
-        return PrepareTakePreview(**target, take_id=context.selectedTake[0], previous_export_id=context.previousExportId or None)
+        profile = next(iter(context.exportProfile), "default")
+        return PrepareTakePreview(**target, take_id=context.selectedTake[0], previous_export_id=context.previousExportId or None,
+                                  profile_edition=None if profile == "default" else profile)
     if pair == ("cancelTakeExport", "cancel_export") and type(context) is CancelExportContext:
         return CancelTakeExport(**target, export_id=context.exportId)
     if pair == ("copyTakeExport", "copy_take") and isinstance(context, CopyExportContext):
@@ -1362,6 +1379,8 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                 if exports is not None and surface_id == "harmocap":
                     recording["takes"] = capture.recent_takes()
                     recording["export"] = exports.projection(take["id"] for take in recording["takes"])
+                    if any(take["can_export"] for take in recording["takes"]):
+                        recording["export_profiles"] = store.capture_profile_choices()
                     recording["prepared_media"] = exports.prepared_media(recording["export"]["id"]) if recording["export"]["id"] else None
                     if recording_storage is not None and recording["export"]["status"] in {"complete", "mkv_ready"}:
                         recording["copies"] = recording_storage.projection(recording["export"]["id"])
