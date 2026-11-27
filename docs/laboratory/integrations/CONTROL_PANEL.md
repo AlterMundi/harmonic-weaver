@@ -122,8 +122,8 @@ receivers must keep them within that already authorized audience.
   Lab's action result or its conflict status; the transport never retries
   a write.
 
-The same contract recognizes `rostro` and `spatializer` when selected.
-Weaver and Rostro use port 8765. The Guitar read projection uses the existing
+The same contract recognizes `shaper`, `rostro` and `spatializer` when selected.
+Weaver, Shaper and Rostro use port 8765. The Guitar read projection uses the existing
 controller on port 18879. Spatializer uses the loopback projection on
 port 5051 and the existing OSC engine independently of Weaver or Shaper.
 The restricted agent contacts only these fixed endpoints. It cannot forward arbitrary
@@ -134,7 +134,11 @@ surface share one request and a one-second cache. An action invalidates that
 surface's cache. Reading a surface never starts a service.
 
 The Weaver station opts into the panel handoff with
-`?service=body&projection=weaver`. Spatializer uses
+`?service=body&projection=weaver`. The Shaper table uses
+`?service=body&view=instrumento&projection=shaper`. Its projection edits
+output level and voice gain, mute and solo through the same preset
+revision writer as Weaver. It does not expose body or video controls.
+Spatializer uses
 `?service=audio&projection=spatializer`. Only after observing a selected,
 projection-enabled receiver ready, the framed panel sends its same-origin
 parent `harmonic-lab-ready` with the selected host and existing CSRF value.
@@ -209,6 +213,14 @@ returned 409. A Chromium station trial adopted the already running
 receiver, showed audio disabled and closed without sending a start.
 The trial kept the saved JACK profile. A human visit and a start initiated
 from the protected room remain pending.
+
+The Shaper table followed in Holodeck release `2de3b1a412a0`, with Home
+panel `f5fc2795` and Legion agent `0c563744`. A temporary device-free
+run through the ordinary Legion launcher served both Shaper and Weaver.
+Chromium opened and closed the dedicated mixer. The installed Home
+transport delivered a typed output-level change to both streams and
+rejected a stale write. The test restored the original level. Acoustic
+acceptance and a human visit to the installed room remain pending.
 
 The installed Home process read Legion through its restricted SSH route.
 At 02:31 UTC it reported Guitar ready and both audio and body stopped.
