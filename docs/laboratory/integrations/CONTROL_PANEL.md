@@ -544,6 +544,13 @@ an expected revision when the caller supplies one. Typed A2UI opens still
 check their observed source revision. The regression and the baseline
 comparison use a synthetic camera, without capture.
 
+When qualifying the candidate in a virtual environment containing an older
+Weaver installation, prepend the candidate `src` to `PYTHONPATH` before
+running pytest. Pytest's own path configuration reaches the test process,
+while the research workers inherit the environment and can otherwise load
+the installed copy. Multiview's version checks correctly rejected that
+mixed run. The same worker tests passed when both sides used the candidate.
+
 `laboratory-control/index.html` and `app.js` are the single frontend source;
 `backend/main.js` is the Node24 HTTP adapter; `backend/agent.py` is the receiving
 operation writer. The deployable Home bundle flattens the frontend beside the
