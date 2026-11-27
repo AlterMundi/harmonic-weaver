@@ -199,13 +199,21 @@ paused selection. Keep the original available for later replay. For a selected t
 local A2UI page can show the original muted. Play, pause and seek follow
 the shared Lab transport and the file route checks the active session,
 job, generation and original file identity before serving ranges. The
-candidate gateway relays the same active preview to the workshop's
-existing authorized audience. It allows only the three identities from
+gateway relays the same active preview to the workshop's existing
+authorized audience. It allows only the three identities from
 that station's surface, verifies a single bounded 4 MiB range, admits at
 most two concurrent video requests, and releases the transport on client
 disconnect. The isolated qualification used a generated original. The
-production gateway and receiver need the coordinated update before this
-route is available. Browser uploads and numeric camera index fallback
+gateway and the fixed Legion agent now accept the bounded media route.
+Gateway package `d3233524817c` uses the same protected app and immediate
+rollback `b136b2a0ae1c`. The installed agent digest begins
+`d6b85880e78f`, with predecessor `2852cdc391ca` in its
+`harmonic-lab-agent.rollback.previous` file. The actual forced SSH route
+returned the receiving 404 for an unknown preview, the gateway rejected
+an invalid range with 416, and the anonymous HTTPS request returned 401.
+The installed JACK body session was kept running. An actual 206 with
+media and a paired Holodeck visit still require the body and Holodeck
+receiving releases. Browser uploads and numeric camera index fallback
 still use the native body lab.
 With a recent observation from the current camera, HarMoCAP selects and
 calibrates a tracked person through the same Lab runtime. Weaver reflects

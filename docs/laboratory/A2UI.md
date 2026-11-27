@@ -290,8 +290,10 @@ requires its separately selected fixture.
   were tested with the same real MP4 through an isolated gateway and agent,
   replacing only the SSH invocation. Wrong hosts and stale generations
   returned 404, unsupported byte positions returned 416, and closing the
-  source removed its preview. Deployment and paired Holodeck receiving
-  remain open. Browser uploads and manual device indices remain
+  source removed its preview. Gateway `d3233524817c` and the fixed
+  Legion agent are installed and qualified for the real receiving 404.
+  The installed body session and current Holodeck client still precede
+  media playback support. Browser uploads and manual device indices remain
   in the native interface.
 - **Shaper:** master and per-voice gain write the existing Weaver preset.
   Per-voice mute and solo and the Shaper output level use the same preset
