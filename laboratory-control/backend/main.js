@@ -155,7 +155,7 @@ async function sendTakeDownload(res,u,session,exportId,generation,format){
  res.once('close',stop);
  const deadline=setTimeout(stop,180000);
  takeDownloads.add(h.id);
- let initial=Buffer.alloc(0),length=0,written=0;
+ let initial=Buffer.alloc(0),length=0,written=0,lastChunk;
  try{
   for await(let chunk of child.stdout){
    if(lifetime.signal.aborted)throw Error('Download disconnected');
@@ -177,10 +177,12 @@ async function sendTakeDownload(res,u,session,exportId,generation,format){
    }
    written+=chunk.length;
    if(written>length)throw Error('Download exceeded declared size');
-   if(chunk.length&&!res.write(chunk))await once(res,'drain',{signal:lifetime.signal});
+   if(!chunk.length)continue;
+   if(written===length)lastChunk=chunk;
+   else if(!res.write(chunk))await once(res,'drain',{signal:lifetime.signal});
   }
   if(await exited!==0||lifetime.signal.aborted||initial!==null||written!==length)throw Error('Incomplete download');
-  res.end();
+  res.end(lastChunk);
  }catch{
   if(!res.destroyed){
    if(res.headersSent)res.destroy();
