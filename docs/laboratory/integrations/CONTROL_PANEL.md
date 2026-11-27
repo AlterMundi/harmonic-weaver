@@ -269,8 +269,11 @@ transforms. On Legion the ordinary launcher moved from stopped to ready,
 reused its running service, and switched a temporary empty scene through
 A2UI. The native Stage socket confirmed the change and the receiver
 refused the stale action. The test process exited and discarded the
-temporary scene. A Holodeck entry for the independent router and the
-remaining editor operations are pending.
+temporary scene. Holodeck release `8eaacabc7713` opens the independent
+router from Weaver's table via **Abrir Ruteos**. The table reuses the same
+protected panel and makes availability depend on the selected workstation.
+The saved Legion profile still disables it. The remaining editor operations
+use the native Stage editor.
 
 Home package `b918ea22` and Legion agent `558f3249` select the existing
 protected receiver for the router. The panel offers Ruteos de Weaver
