@@ -542,7 +542,7 @@ def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tm
         frame = None
 
         def start(self, index, settings, *, device_path=None, device_id=None):
-            assert device_path == row["_path"]
+            assert device_path == (row["_path"] if device_id else None)
             self.starts += 1
             self.active = {"status": "warming", "device_id": device_id, "index": index,
                            "stream_id": f"test-stream-{self.starts}",
@@ -649,6 +649,45 @@ def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tm
             assert result.status_code == 200 and result.json()["host_camera"]["status"] == "idle"
             assert not camera.active
             assert view()["dataModel"]["cameraStatus"] == "Cámara del equipo apagada"
+
+            manual = dict(rotation=["270"], index=2)
+            current = view()["dataModel"]
+            revision = current["sourceRevision"]
+            assert send("startIndexedCamera", "start_camera", revision, **manual).status_code == 422
+            for bad_index in (-1, 33, 1.5, "2", True):
+                assert send("startIndexedCamera", "start_indexed_camera", revision,
+                            **{**manual, "index": bad_index}).status_code == 422
+            with monkeypatch.context() as guard:
+                guard.setattr(CaptureSession, "recording_active", lambda self: True)
+                assert send("startIndexedCamera", "start_indexed_camera", revision, **manual).status_code == 422
+                assert all(c["id"] != "start_indexed_camera" for c in view()["components"])
+            assert camera.starts == 1
+            assert send("startIndexedCamera", "start_indexed_camera", revision, **manual).status_code == 200
+            assert send("startIndexedCamera", "start_indexed_camera", revision, **manual).status_code == 409
+            current = view()["dataModel"]
+            revision = current["sourceRevision"]
+            assert current["cameraIndex"] == 2
+            assert current["cameraRotation"] == ["270"]
+            assert send("startIndexedCamera", "start_indexed_camera", revision, **manual).status_code == 200
+            assert camera.starts == 2
+            assert send("startIndexedCamera", "start_indexed_camera", revision, **{**manual, "index": 3}).status_code == 200
+            assert camera.starts == 3
+            native = client.get("/api/state").json()["source"]["camera"]
+            assert native["index"] == 3 and native["device_id"] is None and native["rotation_degrees"] == 270
+            assert view()["dataModel"]["cameraIndex"] == 3
+
+
+def test_harmocap_camera_index_is_available_without_named_inventory():
+    from harmonic_weaver.lab.a2ui import camera_controls
+
+    data, components = camera_controls({
+        "supported": False, "configured": True, "recording": False, "status": "idle",
+        "active_device": None, "active_index": None, "rotation": 0, "cameras": [],
+    }, {"kind": None})
+    assert data["cameraIndex"] == 0
+    by_id = {part["id"]:part for part in components}
+    assert "start_camera" not in by_id
+    assert by_id["start_indexed_camera"]["action"]["event"]["name"] == "startIndexedCamera"
 
 
 @pytest.mark.parametrize("standalone", [False, True])

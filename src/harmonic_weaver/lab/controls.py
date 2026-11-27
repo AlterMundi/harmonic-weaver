@@ -134,6 +134,12 @@ class StartHostCamera(SourceTarget):
     rotation: Literal[0, 90, 180, 270]
 
 
+class StartIndexedCamera(SourceTarget):
+    action: Literal["startIndexedCamera"] = "startIndexedCamera"
+    index: int = Field(ge=0, le=32)
+    rotation: Literal[0, 90, 180, 270]
+
+
 class StopHostCamera(SourceTarget):
     action: Literal["stopHostCamera"] = "stopHostCamera"
 
@@ -183,7 +189,7 @@ class SetFaceFundamental(RevisionTarget):
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetPerformanceControl | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
-                    StartHostCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
+                    StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
                     StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport | ApplySavedPreset | SavePresetCopy,
                     Field(discriminator="action")]
 
@@ -263,11 +269,13 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
             return capture.start({"max_seconds": command.max_seconds, "record_camera": command.record_camera},
                                  source_revision=command.source_revision, expected_capture_id=command.previous_capture_id)
         return capture.stop(expected_capture_id=command.capture_id)
-    if isinstance(command, (StartHostCamera, StopHostCamera)):
+    if isinstance(command, (StartHostCamera, StartIndexedCamera, StopHostCamera)):
         if host_camera is None:
             raise ValueError("Los controles de cámara del laboratorio no están disponibles.")
         if isinstance(command, StartHostCamera):
             return host_camera.start_named(command.device_id, command.rotation, command.source_revision)
+        if isinstance(command, StartIndexedCamera):
+            return host_camera.start_indexed(command.index, command.rotation, command.source_revision)
         return host_camera.stop_camera(command.source_revision)
     if isinstance(command, (PrepareInboxVideo, CancelInboxVideo)):
         if runtime is None or perception is None:

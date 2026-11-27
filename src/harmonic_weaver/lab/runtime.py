@@ -160,7 +160,7 @@ class LaboratoryRuntime:
             self._expect_source(expected_revision)
             if expected_revision is not None and self.kind == "camera":
                 current = self.camera.snapshot()
-                if current.get("device_id") == device_id:
+                if current.get("device_id") == device_id and (device_id is not None or current.get("index") == index):
                     if (current.get("status") in {"warming", "ready"}
                             and current.get("rotation_degrees") == settings.camera_rotation_degrees
                             and (current.get("sample_age_ms") or 0) <= 2000):

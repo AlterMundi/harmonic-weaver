@@ -10,7 +10,7 @@ from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIAL
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
 from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
-    SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StopHostCamera,
+    SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StartIndexedCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
     ApplySavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
@@ -20,7 +20,7 @@ from .store import RevisionConflict, SessionStore
 SURFACE = "weaver"
 ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
-TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "stopHostCamera",
+TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "startIndexedCamera", "stopHostCamera",
                     "selectCameraPerson", "calibrateCameraPerson", "startCapture", "stopCapture",
                     "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo"}
 HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", *TRACKING_ACTIONS}
@@ -116,9 +116,16 @@ class CancelInboxContext(Contract):
     inboxJobId: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
-class StartCameraContext(SourceContext):
-    device: list[str] = Field(min_length=1, max_length=1)
+class CameraStartContext(SourceContext):
     rotation: list[Literal["0", "90", "180", "270"]] = Field(min_length=1, max_length=1)
+
+
+class StartCameraContext(CameraStartContext):
+    device: list[str] = Field(min_length=1, max_length=1)
+
+
+class StartIndexedCameraContext(CameraStartContext):
+    index: int = Field(ge=0, le=32)
 
 
 class CameraTrackingContext(SourceContext):
@@ -160,7 +167,7 @@ class CancelExportContext(Contract):
 class Action(Contract):
     name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
-                  "startHostCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
+                  "startHostCamera", "startIndexedCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
                   "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
                   "applySavedPreset", "savePresetCopy", "setPerformanceControl", "applyMacro"]
     surfaceId: ControlSurface
@@ -168,7 +175,7 @@ class Action(Contract):
     timestamp: AwareDatetime = Field(strict=False)
     context: (ActionContext | ApplyPresetContext | CopyPresetContext | PerformanceContext | MacroContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
-              TrackedSourceContext | StartCameraContext | SelectCameraContext | CalibrateCameraContext |
+              TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | PrepareTakeContext | CancelExportContext |
               SavedVideoContext | InboxVideoContext | CancelInboxContext | SourceContext)
     userMessage: str | None = None
@@ -338,27 +345,36 @@ def camera_controls(camera, source):
     message = None
     if camera["recording"]:
         message = "Detené la grabación antes de cambiar o apagar la cámara."
-    elif not camera["supported"]:
-        message = "Elegí la cámara desde el laboratorio corporal del equipo."
     elif not camera["configured"]:
         message = "Configurá el seguimiento en el equipo del laboratorio."
-    elif not camera["cameras"]:
-        message = "El equipo no tiene una cámara disponible. Revisá la conexión y sus permisos."
     else:
         cameras = camera["cameras"]
         active = camera["active_device"]
         default = active if any(c["id"] == active for c in cameras) else cameras[0]["id"] if len(cameras) == 1 else None
         data.update(cameraDevice=[default] if default else [], cameraRotation=[str(camera["rotation"])])
-        children.extend(["camera_choice", "camera_rotation", "start_camera"])
-        components.extend([
-            {"id": "camera_choice", "component": "ChoicePicker", "label": "Cámara conectada al equipo",
-             "variant": "mutuallyExclusive", "value": path("cameraDevice"),
-             "options": [{"label": f"{c['label']} · cámara {c['index']}", "value": c["id"]} for c in cameras]},
-            {"id": "camera_rotation", "component": "ChoicePicker", "label": "Orientación",
+        if cameras:
+            children.append("camera_choice")
+            components.append({"id": "camera_choice", "component": "ChoicePicker", "label": "Cámara conectada al equipo",
+                "variant": "mutuallyExclusive", "value": path("cameraDevice"),
+                "options": [{"label": f"{c['label']} · cámara {c['index']}", "value": c["id"]} for c in cameras]})
+        children.append("camera_rotation")
+        components.append({"id": "camera_rotation", "component": "ChoicePicker", "label": "Orientación",
              "variant": "mutuallyExclusive", "value": path("cameraRotation"),
-             "options": [{"label": label, "value": value} for value, label in CAMERA_ORIENTATIONS.items()]},
-            *button("start_camera", "Usar cámara del equipo", "startHostCamera", revision=False, **target,
-                    device=path("cameraDevice"), rotation=path("cameraRotation")),
+             "options": [{"label": label, "value": value} for value, label in CAMERA_ORIENTATIONS.items()]})
+        if cameras:
+            children.append("start_camera")
+            components.extend(button("start_camera", "Usar cámara del equipo", "startHostCamera", revision=False, **target,
+                    device=path("cameraDevice"), rotation=path("cameraRotation")))
+        else:
+            message = ("El equipo no ofrece cámaras por nombre. Podés elegir un índice si conocés la cámara."
+                       if camera["supported"] else "Este equipo identifica sus cámaras por índice.")
+        data["cameraIndex"] = camera["active_index"] if camera["active_index"] is not None else 0
+        children.extend(["camera_index", "start_indexed_camera"])
+        components.extend([
+            {"id": "camera_index", "component": "Slider", "label": "Índice de cámara", "min": 0, "max": 32,
+             "steps": 32, "value": path("cameraIndex")},
+            *button("start_indexed_camera", "Usar índice de cámara", "startIndexedCamera", revision=False, **target,
+                    index=path("cameraIndex"), rotation=path("cameraRotation")),
         ])
     if message:
         children.append("camera_availability")
@@ -844,6 +860,8 @@ def domain_command(action: Action):
                                              previous_calibration_id=context.previousCalibrationId or None)
         if (action.name, action.sourceComponentId) == ("startHostCamera", "start_camera") and isinstance(context, StartCameraContext):
             return StartHostCamera(**target, device_id=context.device[0], rotation=int(context.rotation[0]))
+        if pair == ("startIndexedCamera", "start_indexed_camera") and isinstance(context, StartIndexedCameraContext):
+            return StartIndexedCamera(**target, index=context.index, rotation=int(context.rotation[0]))
         if (action.name, action.sourceComponentId) == ("stopHostCamera", "stop_camera") and type(context) is SourceContext:
             return StopHostCamera(**target)
         raise ValueError("El control no corresponde a la cámara.")

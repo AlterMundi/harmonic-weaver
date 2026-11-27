@@ -99,7 +99,7 @@ class HostCameraControls:
             status = "stalled"
         return {"supported": inventory["supported"], "configured": self.perception is not None,
                 "recording": self.recording(), "status": status, "active_device": active.get("device_id"),
-                "rotation": active.get("rotation_degrees", 0),
+                "rotation": active.get("rotation_degrees", 0), "active_index": active.get("index"),
                 "cameras": [{"id": camera["id"], "label": camera["label"], "index": camera["index"]}
                             for camera in inventory["cameras"][:32] if camera["available"]]}
 
@@ -111,13 +111,18 @@ class HostCameraControls:
                 device = self.devices().resolve(device_id)
                 return self.runtime.open_camera(device["index"], settings, device_path=device["_path"],
                                                 device_id=device["id"], expected_revision=expected_revision)
-            return self.runtime.open_camera(index, settings)
+            return self.runtime.open_camera(index, settings, expected_revision=expected_revision)
 
     def start_named(self, device_id, rotation, source_revision):
+        return self.start(device_id, None, self.with_rotation(rotation), expected_revision=source_revision)
+
+    def start_indexed(self, index, rotation, source_revision):
+        return self.start(None, index, self.with_rotation(rotation), expected_revision=source_revision)
+
+    def with_rotation(self, rotation):
         if self.perception is None:
             raise ValueError("Configurá el seguimiento en el equipo del laboratorio.")
-        settings = self.perception.model_copy(update={"camera_rotation_degrees": rotation})
-        return self.start(device_id, None, settings, expected_revision=source_revision)
+        return self.perception.model_copy(update={"camera_rotation_degrees": rotation})
 
     def stop(self, *, expected_revision=None, camera_only=False):
         with self.capture.lock:
