@@ -222,6 +222,22 @@ transport delivered a typed output-level change to both streams and
 rejected a stale write. The test restored the original level. Acoustic
 acceptance and a human visit to the installed room remain pending.
 
+The Spatializer table followed in Holodeck release `8b4741435299`.
+Legion's receiving launcher adds the projection-only start and excludes
+the Guitar controller from an audio-only start. Its active launcher digest
+begins `e3d5be62`. Home selects Spatializer on the existing protected
+receiver. The preceding launcher wrapper and Home configuration are
+retained for rollback.
+
+Legion ran the real Beacon engine on a named JACK dummy server, with no
+physical capture or output. The station mounted the ready OSC-backed
+surface in Chromium. A legacy web master-volume write reached two
+independent Home streams. A stale write returned 409, and a typed action
+restored the original value in the running engine. The temporary
+processes stopped. The panel again reported stopped, with reads of that
+projection returning 503. The ordinary user-selected R24 startup and
+listening remain pending.
+
 The installed Home process read Legion through its restricted SSH route.
 At 02:31 UTC it reported Guitar ready and both audio and body stopped.
 The backend returned the Guitar A2UI 1.0 snapshot and first live event
