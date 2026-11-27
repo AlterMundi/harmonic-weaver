@@ -271,13 +271,21 @@ class CaptureSession:
         ]).encode()).hexdigest()
         journal = recovery.get("journal") or {}
         files = journal.get("files") or {}
+        pcm = recovery.get("result") or {}
+        durable = not recovery.get("persistence_error")
+        journal_ready = journal.get("status") == "partial" and all(
+            (files.get(name) or {}).get("output_sha256") for name in ("events.jsonl", "timeline.jsonl")
+        )
+        can_export = (job["status"] in {"interrupted", "failed"} and status == "recovered"
+                      and durable and journal_ready
+                      and pcm.get("status") == "recovered" and pcm.get("capture_id") == (job.get("shaper") or {}).get("id")
+                      and all((pcm.get("hashes") or {}).get(name) for name in ("audio.wav", "blocks.jsonl")))
         return {
             "status": status,
             "revision": revision,
-            "durable": not recovery.get("persistence_error"),
-            "journal_ready": journal.get("status") == "partial" and all(
-                (files.get(name) or {}).get("output_sha256") for name in ("events.jsonl", "timeline.jsonl")
-            ),
+            "durable": durable,
+            "journal_ready": journal_ready,
+            "can_export": can_export and re.fullmatch(r"[a-f0-9]{32}", job["id"]) is not None,
         }
 
     def recover(self, ident, *, expected_revision=None):
@@ -347,6 +355,13 @@ class CaptureSession:
             self.recovery_thread=threading.Thread(target=work,daemon=True,name='lab-capture-recovery')
             self.recovery_thread.start()
             return self.recovery_snapshot()
+
+    def expect_recovered_take(self, ident, revision):
+        with self.lock:
+            job = self.jobs.get(ident)
+            recovery = self._recovery_state(job) if job is not None else None
+            if recovery is None or recovery["revision"] != revision or not recovery["can_export"]:
+                raise RevisionConflict("Cambió el fragmento recuperado de la toma.")
 
     def recovery_snapshot(self):return json.loads(json.dumps(dict(self.recovery_job)))
 

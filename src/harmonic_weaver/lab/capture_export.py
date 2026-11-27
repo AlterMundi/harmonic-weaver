@@ -318,7 +318,8 @@ class CaptureExports:
                         self.cancelled.clear()
                         return self.snapshot()
             manifest=jobs[ident];export_id=uuid4().hex;folder=Path(manifest['directory'])/'exports'/export_id
-            self.job={'id':export_id,'status':'rendering','capture_id':ident,'directory':str(folder),'frames':0}
+            self.job={'id':export_id,'status':'rendering','capture_id':ident,'directory':str(folder),'frames':0,
+                      'capture_completeness':'recovered_partial' if settings.recovered_prefix else 'complete'}
             self.jobs[export_id]=self.job
             self.cancelled.clear()
             def work():
@@ -374,6 +375,7 @@ class CaptureExports:
                 video_format = None
             return {"id": self.job.get("id"), "take_id": self.job.get("capture_id"), "status": status,
                     "ready_take_ids": [ident for ident in take_ids if ident in self.preview_takes],
+                    "recovered_prefix": self.job.get("capture_completeness") == "recovered_partial",
                     "video_format": video_format}
     def close(self):
         self.cancelled.set()

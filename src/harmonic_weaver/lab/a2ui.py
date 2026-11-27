@@ -1,5 +1,5 @@
 """A2UI 1.0 view of the same revisioned Weaver configuration used by the Lab."""
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
@@ -185,7 +185,7 @@ class RecoverTakeContext(Contract):
 
 class PrepareTakeContext(Contract):
     sessionId: str = Field(min_length=1, max_length=128)
-    selectedTake: list[str] = Field(min_length=1, max_length=1)
+    selectedTake: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}(?::[a-f0-9]{64})?$")]] = Field(min_length=1, max_length=1)
     previousExportId: str = Field(max_length=32)
     exportProfile: list[Literal["default"] | CaptureProfileEdition] = Field(default_factory=list, max_length=1)
 
@@ -550,6 +550,9 @@ def take_controls(takes, export, recording, profiles=()):
         children.append(component_id)
         section.append({"id": component_id, "component": "Text", "text": f"{label} · {status}"})
         if recovery := take.get("recovery"):
+            if recovery["can_export"]:
+                available.append({"label": f"Fragmento recuperado · {label}",
+                                  "value": f"{take['id']}:{recovery['revision']}"})
             recovery_status = RECOVERY_STATUS.get(recovery["status"])
             if recovery["status"] == "recovered":
                 recovery_status = ("Audio y bitácora recuperados parcialmente" if recovery["journal_ready"]
@@ -575,9 +578,12 @@ def take_controls(takes, export, recording, profiles=()):
     if data["exportStatus"]:
         children.append("export_status")
         section.append({"id": "export_status", "component": "Text", "text": path("exportStatus")})
-        if export_take:
+        if export_take or export.get("recovered_prefix"):
             children.append("export_take")
-            section.append({"id": "export_take", "component": "Text", "text": export_take})
+            label = (" · ".join(filter(None, ("Fragmento recuperado", export_take)))
+                     if export.get("recovered_prefix") else export_take)
+            section.append({"id": "export_take", "component": "Text",
+                            "text": label})
         if video_format := export.get("video_format"):
             children.append("export_video_format")
             section.append({"id": "export_video_format", "component": "Text",
@@ -587,7 +593,7 @@ def take_controls(takes, export, recording, profiles=()):
         section.extend(button("cancel_export", "Cancelar preparación", "cancelTakeExport", revision=False,
                               sessionId=path("sessionId"), exportId=path("exportId")))
     elif available and not recording and export["status"] != "cancelling":
-        data["selectedTake"] = [available[0]["value"]] if len(available) == 1 else []
+        data["selectedTake"] = [available[0]["value"]] if len(available) == 1 and ":" not in available[0]["value"] else []
         children.append("take_choice")
         section.append({"id": "take_choice", "component": "ChoicePicker", "label": "Toma para preparar como MP4",
                         "variant": "mutuallyExclusive", "value": path("selectedTake"), "options": available})
@@ -1049,7 +1055,9 @@ def domain_command(action: Action):
         raise ValueError("El control no corresponde a la biblioteca de presets.")
     if pair == ("prepareTakePreview", "prepare_preview") and isinstance(context, PrepareTakeContext):
         profile = next(iter(context.exportProfile), "default")
-        return PrepareTakePreview(**target, take_id=context.selectedTake[0], previous_export_id=context.previousExportId or None,
+        take_id, _, recovery_revision = context.selectedTake[0].partition(":")
+        return PrepareTakePreview(**target, take_id=take_id, recovery_revision=recovery_revision or None,
+                                  previous_export_id=context.previousExportId or None,
                                   profile_edition=None if profile == "default" else profile)
     if pair == ("cancelTakeExport", "cancel_export") and type(context) is CancelExportContext:
         return CancelTakeExport(**target, export_id=context.exportId)
@@ -1428,7 +1436,8 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                         if recording_storage is not None and recording["export"]["status"] in {"complete", "mkv_ready"}:
                             recording["copies"] = recording_storage.projection(recording["export"]["id"])
                     if recording["availability"] in {"camera", "video"} or any(
-                        take["can_export"] for take in recording.get("takes", ())
+                        take["can_export"] or (take.get("recovery") or {}).get("can_export")
+                        for take in recording.get("takes", ())
                     ):
                         recording["profiles"] = store.capture_profile_choices()
             presets = store.preset_choices() if surface_id == "weaver" else ()

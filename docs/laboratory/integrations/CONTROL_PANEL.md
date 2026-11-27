@@ -167,9 +167,19 @@ local gateway and fixed agent. A separate web A2UI client received the
 partial result. The disposable test used a synthetic Shaper receipt for 256
 samples and preserved one valid observation from a journal with a broken
 tail. Tests also checked durable recovery, stale and repeated actions and the
-original artifact hashes. Legion remains unreachable on the established
-route. Recovery from a physical take and A2UI export of recovered prefixes
-remain open.
+original artifact hashes.
+
+Once recovery has durable PCM and journal receipts, the table offers a
+**Fragmento recuperado** entry. The visitor explicitly selects it. The
+existing exporter revalidates recovered inputs and produces an MP4 marked as
+partial. A stale recovery revision is refused before rendering. The export
+status retains the partial label and the original take stays interrupted.
+The native table selected a synthetic prefix and a saved profile, and the
+web projection confirmed the 320 × 180 at 25 fps result. The local gateway
+returned the same MP4 byte range as the workstation route. The capture and
+A2UI regression set passed 76 tests. Legion remains unreachable on the
+established route. Installation and recovery from a physical take remain
+pending.
 
 ## Existing services, one receiving writer
 
