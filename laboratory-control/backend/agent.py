@@ -92,7 +92,7 @@ def stream_projection(request):
         connection.close()
 
 
-def project(request):
+def project(request, *, timeout=6):
     operation = request['op']
     surface = request.get('service')
     write = operation == 'projection-action'
@@ -113,7 +113,7 @@ def project(request):
         body = json.dumps(envelope, allow_nan=False).encode()
         if len(body) > 15 * 1024:
             raise ValueError('Acción del laboratorio demasiado grande')
-    connection, query = projection_receiver(request, surface, 6, action=action)
+    connection, query = projection_receiver(request, surface, timeout, action=action)
     if connection is None:
         status = 409 if write or 'session' in request else 503
         return {'status': status, 'payload': {'message': 'Esta sesión de Ruteos ya no está disponible.'}}
@@ -141,7 +141,7 @@ def launcher():
 
 def projection_ready(surface, **binding):
     try:
-        projection=project({'op':'projection-read','service':surface,**binding})
+        projection=project({'op':'projection-read','service':surface,**binding},timeout=1.5)
         if projection['status']!=200:
             return False
         initial=projection['payload'][0]
@@ -178,6 +178,7 @@ def snapshot(module=None):
             row['projectionReady']=ready and projection_ready('weaver' if name=='body' else name)
         if name=='body':
             row['shaperProjectionReady']=ready and projection_ready('shaper')
+            row['rostroProjectionReady']=ready and projection_ready('rostro')
         rows.append(row)
     profile=HOME/'.config/harmonic-lab/launch.json'
     config=json.loads(profile.read_text()) if profile.is_file() else {'services':enabled,'environment':{}}

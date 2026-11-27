@@ -214,6 +214,24 @@ receiver, showed audio disabled and closed without sending a start.
 The trial kept the saved JACK profile. A human visit and a start initiated
 from the protected room remain pending.
 
+Rostro is available from the Weaver table in protected Holodeck release
+`3ab07a91c1e3`. Panel `50c5db775d90` and the installed Legion agent wait for a
+confirmed Rostro projection before opening its shared tuning controls. The
+panel reuses the existing body launcher, and provides a separate link to the
+reader in the local workstation browser. The room iframe blocks camera and
+microphone requests. The browser continues to own capture and trial consent.
+
+A Chromium panel fixture verified the single body start request when
+authorized and stopped, and explained unavailable or unselected controls.
+The actual Legion body launcher went from stopped to ready with audio disabled
+and a disposable data directory. Two Chromium station views reused it, changed
+40.4 Hz to 40.5 Hz and restored the value. The production panel transported
+both actions and the native tuning API confirmed them. The session stopped
+and its data was removed. This was a technical fixture with the installed
+receiver, without physical devices or an authenticated participant room visit.
+The panel rollback is `f8e4e846647d` and the receiving rollback is
+`agent-before-rostro.py`.
+
 The Shaper table followed in Holodeck release `2de3b1a412a0`, with Home
 panel `f5fc2795` and Legion agent `0c563744`. A temporary device-free
 run through the ordinary Legion launcher served both Shaper and Weaver.
