@@ -9,7 +9,25 @@ import httpx
 from pydantic import Field
 from .contracts import Contract, Number
 from .cache import atomic_json, sha256_file
+from .store import RevisionConflict
 
+_UNSPECIFIED_CAPTURE = object()
+
+
+def capture_availability(state):
+    source = state.get("source") or {}
+    shaper = state.get("shaper") or {}
+    if shaper.get("audio_disabled"):
+        return "audio_disabled"
+    transport = state.get("runtime") or {}
+    camera = source.get("camera") or {}
+    age = camera.get("sample_age_ms")
+    if source.get("kind") == "camera" and camera.get("status") == "ready" and age is not None and 0 <= age < 2000:
+        return "camera"
+    if (source.get("kind") == "video" and (source.get("job") or {}).get("status") == "ready"
+            and transport.get("playing")):
+        return "video"
+    return "source_unavailable"
 
 class CaptureSettings(Contract):
     max_seconds: Number = Field(default=120,ge=.1,le=3600)
@@ -59,17 +77,23 @@ class CaptureSession:
         if hasattr(self.runtime,'capture_boundary'): return self.runtime.capture_boundary()
         value=self.store.event_boundary();value['state'].update(self.runtime.snapshot());return value
 
-    def start(self, settings):
+    def start(self, settings, *, expected_capture_id=_UNSPECIFIED_CAPTURE, source_revision=None):
         settings=CaptureSettings.model_validate(settings)
         with self.lock:
+            if expected_capture_id is not _UNSPECIFIED_CAPTURE:
+                self._expect_capture(expected_capture_id)
             if self.thread and self.thread.is_alive(): raise ValueError('Ya hay una captura activa')
+            boundary = (self.runtime.capture_boundary(recording_revision=source_revision,
+                                                       record_camera=settings.record_camera)
+                        if source_revision is not None else None)
             ident=uuid4().hex; folder=self.root/ident;folder.mkdir(mode=0o700)
             from .evaluation.runner import code_identity
             code=code_identity()
             ui_root=Path(__file__).resolve().parents[3]/'laboratory-ui'
             code['ui_files']={str(p.relative_to(ui_root)):sha256_file(p)
                               for p in sorted((ui_root/'src').rglob('*')) if p.is_file()}
-            boundary=self._boundary()
+            if boundary is None:
+                boundary = self._boundary()
             self.job=dict(schema_version=1,id=ident,status='starting',error=None,settings=settings.model_dump(),
                 directory=str(folder),owner='weaver_'+ident,shaper=None,events=0,timeline_rows=0,
                 initial=boundary,code={'weaver':code},requested_monotonic_s=time.monotonic(),
@@ -186,11 +210,30 @@ class CaptureSession:
         payload=row['event']['payload']
         return {**row,'source_identity':self.source_identity(payload)}
 
-    def stop(self):
+    def _expect_capture(self, capture_id):
+        if capture_id != (self.job["id"] if self.job else None):
+            raise RevisionConflict("La grabación actual cambió.")
+
+    def stop(self, *, expected_capture_id=_UNSPECIFIED_CAPTURE):
         with self.lock:
+            if expected_capture_id is not _UNSPECIFIED_CAPTURE:
+                self._expect_capture(expected_capture_id)
             if self.job and self.thread and self.thread.is_alive():
                 self.stop_event.set()
             return self.snapshot()
+
+    def projection(self, state):
+        availability = capture_availability(state)
+        with self.lock:
+            job = self.job
+            if job is None:
+                return {"id": None, "status": "idle", "record_camera": False, "availability": availability}
+            status = job["status"]
+            if ((status in {"starting", "recording", "stopping"} and self.stop_event.is_set())
+                    or (status in {"complete", "failed"} and self.thread and self.thread.is_alive())):
+                status = "stopping"
+            return {"id": job["id"], "status": status, "record_camera": job["settings"]["record_camera"],
+                    "availability": availability}
 
     def recover(self, ident):
         with self.lock:

@@ -88,6 +88,74 @@ def test_wrong_owner_is_never_stopped(tmp_path):
     store.close()
 
 
+def test_a2ui_capture_uses_the_native_owner_and_rejects_stale_actions(tmp_path):
+    from contextlib import closing
+    from time import monotonic, sleep
+    from fastapi.testclient import TestClient
+    from harmonic_weaver.lab.app import create_app
+    from harmonic_weaver.lab.contracts import PerceptionSettings
+    from harmonic_weaver.lab.media import VideoJob, VideoLibrary
+    from harmonic_weaver.lab.routing import PreparedRoutes
+    from harmonic_weaver.lab.runtime import LaboratoryRuntime
+
+    driver = Driver()
+    library = VideoLibrary(tmp_path)
+    job = VideoJob("clip", tmp_path / "clip.mp4", PerceptionSettings(checkpoint="unused"),
+                   status="ready", generation="test", duration_s=60)
+    library.jobs[job.id] = job
+    audio = SimpleNamespace(start=lambda: None, close=lambda: None, submit=lambda *args: None,
+                            snapshot=lambda: {"shaper": {"applied_revision": -1, "audio_disabled": False}})
+    camera = SimpleNamespace(close=lambda: None)
+    with closing(SessionStore(tmp_path, prepare=PreparedRoutes)) as store:
+        runtime = LaboratoryRuntime(store, library=library, camera=camera, audio=audio)
+        runtime.kind, runtime.job_id = "video", job.id
+        app = create_app(tmp_path, store=store, runtime=runtime, capture_client_factory=driver.client)
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            def projected(surface="harmocap"):
+                response = client.get(f"/api/a2ui/{surface}")
+                assert str(tmp_path) not in response.text
+                return response.json()[0]["createSurface"]["dataModel"]
+
+            def action(name, component, **context):
+                return client.post("/api/a2ui/harmocap/actions", json={"version": "1.0", "action": {
+                    "name": name, "sourceComponentId": component, "surfaceId": "harmocap",
+                    "timestamp": "2026-11-27T00:00:00Z", "context": {"sessionId": store.state.session_id, **context}}})
+
+            def wait_for(message, surface="harmocap"):
+                deadline = monotonic() + 3
+                while monotonic() < deadline:
+                    if projected(surface)["captureStatus"] == message:
+                        return
+                    sleep(.02)
+                pytest.fail(f"Capture did not report {message!r} in {surface}")
+
+            assert client.post("/api/transport", json={"playing": True}).status_code == 200
+            initial = projected()
+            assert initial["captureId"] == "" and not driver.started.is_set()
+            request = dict(sourceRevision=initial["sourceRevision"], previousCaptureId="",
+                           duration=["30"], recordCamera=False)
+            assert action("startCapture", "start_capture", **{**request, "recordCamera": True}).status_code == 409
+            assert list((tmp_path / "captures").iterdir()) == []
+            assert action("startCapture", "start_capture", **request).status_code == 200
+            assert driver.started.wait(2)
+            wait_for("Grabación en curso", "weaver")
+            ident = projected()["captureId"]
+            assert action("startCapture", "start_capture", **request).status_code == 409
+            assert action("stopCapture", "stop_capture", captureId="a" * 32).status_code == 409
+            assert not driver.stops
+            assert action("stopCapture", "stop_capture", captureId=ident).status_code == 200
+            wait_for("Grabación guardada en el equipo")
+            inventory = client.get("/api/captures").json()
+            assert inventory["current"]["id"] == ident
+            assert inventory["current"]["settings"]["max_seconds"] == 30
+            assert inventory["current"]["settings"]["record_camera"] is False
+            assert driver.stops == ["synthetic-audio"]
+            driver.wrong_owner = True
+            assert action("startCapture", "start_capture", **{**request, "previousCaptureId": ident}).status_code == 200
+            wait_for("No se pudo guardar la grabación completa. Revisá la toma en el laboratorio corporal.", "weaver")
+            assert driver.stops == ["synthetic-audio"]
+
+
 def test_restart_marks_unconfirmed_close_interrupted(tmp_path):
     folder=tmp_path/'captures'/'prior';folder.mkdir(parents=True)
     atomic_json(folder/'manifest.json',{'id':'prior','status':'recording'})

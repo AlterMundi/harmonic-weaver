@@ -156,6 +156,13 @@ With a recent observation from the current camera, HarMoCAP selects and
 calibrates a tracked person through the same Lab runtime. Weaver reflects
 the current person and confirmed calibration. Changing camera, losing
 the observation, or changing the calibration invalidates an older action.
+HarMoCAP starts and stops a take through the existing Lab recorder. The
+panel waits for the current source and offers bounded durations from thirty
+seconds to five minutes. The sound and journal stay on the workstation.
+The image option is off by default and only offered for an active host
+camera. Weaver observes the native recorder's progress and confirmed close
+or failure. Existing native export, recovery and destination controls
+operate on the same takes.
 Spatializer uses
 `?service=audio&projection=spatializer`. Only after observing a selected,
 projection-enabled receiver ready, the framed panel sends its same-origin
@@ -299,6 +306,15 @@ the Lab confirmed the current stream and calibrated person. Local tests
 also rejected an expired observation, another camera stream and a
 replayed calibration. The reversible patch is `receiver.patch` under
 `a2ui-harmocap-live-calibration`. No physical camera or recording was used.
+
+The next Legion patch added explicit start and stop for a bounded recording.
+Chromium used the installed Home transport and Lab collector with synthetic
+camera and Shaper adapters. HarMoCAP started and stopped one take. Weaver
+displayed the same capture and confirmed close, and the native capture state
+confirmed the recording had camera images disabled. Local tests rejected
+stale requests and reported an unconfirmed Shaper capture without stopping
+the other recorder. The reversible patch is under `a2ui-harmocap-recording`.
+Actual device recording and projected export remain to be qualified.
 
 The Shaper table followed in Holodeck release `2de3b1a412a0`, with Home
 panel `f5fc2795` and Legion agent `0c563744`. A temporary device-free

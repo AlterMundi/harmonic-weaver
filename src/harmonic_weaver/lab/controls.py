@@ -106,6 +106,18 @@ class CalibrateCameraPerson(CameraPersonTarget):
     previous_calibration_id: str | None = Field(max_length=128)
 
 
+class StartCapture(SourceTarget):
+    action: Literal["startCapture"] = "startCapture"
+    previous_capture_id: str | None = Field(pattern=r"^[a-f0-9]{32}$")
+    max_seconds: Literal[30, 60, 120, 300]
+    record_camera: bool
+
+
+class StopCapture(SessionTarget):
+    action: Literal["stopCapture"] = "stopCapture"
+    capture_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class SetFaceFundamental(RevisionTarget):
     action: Literal["setFaceFundamental"] = "setFaceFundamental"
     fundamental_hz: Number = Field(ge=FACE_HOME_HZ, le=FACE_MAX_HZ)
@@ -113,7 +125,8 @@ class SetFaceFundamental(RevisionTarget):
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource |
-                    StartHostCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson,
+                    StartHostCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson |
+                    StartCapture | StopCapture,
                     Field(discriminator="action")]
 
 
@@ -157,9 +170,16 @@ def controls_state(state):
     }
 
 
-def apply_control(store: SessionStore, command: Command, runtime=None, *, host_camera=None):
+def apply_control(store: SessionStore, command: Command, runtime=None, *, host_camera=None, capture=None):
     if command.session_id != store.state.session_id:
         raise RevisionConflict("La sesión de laboratorio cambió.")
+    if isinstance(command, (StartCapture, StopCapture)):
+        if capture is None:
+            raise ValueError("La grabación del laboratorio no está disponible.")
+        if isinstance(command, StartCapture):
+            return capture.start({"max_seconds": command.max_seconds, "record_camera": command.record_camera},
+                                 source_revision=command.source_revision, expected_capture_id=command.previous_capture_id)
+        return capture.stop(expected_capture_id=command.capture_id)
     if isinstance(command, (StartHostCamera, StopHostCamera)):
         if host_camera is None:
             raise ValueError("Los controles de cámara del laboratorio no están disponibles.")

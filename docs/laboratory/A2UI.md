@@ -250,6 +250,12 @@ requires its separately selected fixture.
   requires visible shoulders and hips. Weaver displays the selected
   person's calibration status from that same owner. No pose or measured
   scale is sent in an A2UI document.
+  HarMoCAP starts and stops a bounded take with the existing Lab and Shaper
+  recorder. It requires an active source and uses the observed source revision
+  and previous capture ID. A stop targets the observed capture ID. The
+  capture lifecycle appears in both Weaver and HarMoCAP. Camera images are
+  opt-in per take, and the original stays on the workstation. The existing
+  native browser workflow still owns export and browser copy destinations.
   Preparing new videos and manual device indices remain in the native interface.
 - **Shaper:** master and per-voice gain write the existing Weaver preset.
   Per-voice mute and solo and the Shaper output level use the same preset

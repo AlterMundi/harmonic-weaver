@@ -5,6 +5,7 @@ import threading
 import time
 
 from .audio import ShaperOutput
+from .capture import capture_availability
 from .store import RevisionConflict
 from .contracts import Calibration, PerceptionSettings
 from .kinematics import observed_xy, torso_scale
@@ -620,11 +621,19 @@ class LaboratoryRuntime:
                             transport_epoch=self.transport.epoch,
                             frame_time_s=self.frame.source_time_s if self.frame else None,source_identity=identity)
 
-    def capture_boundary(self):
+    def capture_boundary(self, *, recording_revision=None, record_camera=False):
         # Same lock order as tick: runtime before store. No disk writer here.
         with self._lock, self.store._lock:
+            self._expect_source(recording_revision)
+            state = self.snapshot()
+            if recording_revision is not None:
+                availability = capture_availability(state)
+                if availability == "audio_disabled":
+                    raise ValueError("Activá el audio del laboratorio antes de grabar.")
+                if availability not in {"camera", "video"} or (record_camera and availability != "camera"):
+                    raise RevisionConflict("La fuente de grabación ya no está lista.")
             boundary = self.store.event_boundary()
-            boundary["state"].update(self.snapshot())
+            boundary["state"].update(state)
             return boundary
 
     def snapshot(self):
