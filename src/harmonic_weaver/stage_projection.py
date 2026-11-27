@@ -8,14 +8,16 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, StringConstraints
 
 from .a2ui_transport import event_stream, initial_message, local_request, path, project
 from .engine import WeaverError
+from .engine.compiler import _combine_range
 
 SURFACE = "router"
 SCENE_LIMIT = 16
 ROUTE_LIMIT = 32
+COMBINATIONS = {"mean": "Promedio", "sum": "Suma", "min": "Mínimo", "max": "Máximo"}
 Identity = Annotated[str, Field(min_length=1, max_length=128)]
 
 
@@ -52,18 +54,25 @@ class DuplicateScene(SelectScene):
 
 class CreateRoute(StageRevision):
     scene: tuple[Identity]
-    input: tuple[Identity]
+    input: list[Identity] = Field(min_length=1, max_length=8)
     destination: tuple[Identity]
     bindings: str = Field(strict=True, max_length=256)
+    combine: tuple[Literal["mean", "sum", "min", "max"]] = ("mean",)
+
+
+class SetRouteScale(StageRevision):
+    scale: tuple[Identity]
+    start: FiniteFloat
+    end: FiniteFloat
 
 
 class RouterAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: Literal["selectScene", "setRouteEnabled", "createScene", "duplicateScene", "createRoute"]
+    name: Literal["selectScene", "setRouteEnabled", "createScene", "duplicateScene", "createRoute", "setRouteScale"]
     surfaceId: Literal["router"]
     sourceComponentId: Identity
     timestamp: AwareDatetime
-    context: SelectScene | SetRouteEnabled | CreateScene | DuplicateScene | CreateRoute
+    context: SelectScene | SetRouteEnabled | CreateScene | DuplicateScene | CreateRoute | SetRouteScale
 
 
 class RouterEnvelope(BaseModel):
@@ -104,6 +113,14 @@ def route_catalog(state):
     return inputs, destinations
 
 
+def picker(components, children, identifier, label, values, *, multiple=False, filterable=True):
+    children.append(identifier)
+    components.append({"id": identifier, "component": "ChoicePicker", "label": label, "filterable": filterable,
+                       "variant": "multipleSelection" if multiple else "mutuallyExclusive",
+                       "value": path(f"draft/{identifier}"),
+                       "options": [{"value": value, "label": name} for value, name in values]})
+
+
 def author_route_controls(components, children, scenes, inputs, destinations):
     if not scenes:
         return
@@ -113,13 +130,6 @@ def author_route_controls(components, children, scenes, inputs, destinations):
                            "text": "Para agregar una ruta, esta sesión necesita una entrada y un destino registrados."})
         return
 
-    def picker(identifier, label, values):
-        children.append(identifier)
-        components.append({"id": identifier, "component": "ChoicePicker", "label": label, "filterable": True,
-                           "variant": "mutuallyExclusive",
-                           "value": path(f"draft/{identifier}"),
-                           "options": [{"value": value, "label": name} for value, name in values]})
-
     def destination_label(key, parameters):
         values = ', '.join(f"{name}={spec['bounds'][0]}…{spec['bounds'][1]}" for name, spec in parameters.items())
         return f"{key} ({values})" if values else key
@@ -128,16 +138,47 @@ def author_route_controls(components, children, scenes, inputs, destinations):
         count = len(scene['routes'])
         return f"{scene['name']} · {count} {'ruta' if count == 1 else 'rutas'}"
 
-    picker("route_scene", "Escena inactiva", ((s['scene_id'], scene_label(s)) for s in scenes))
-    picker("route_input", "Entrada", ((key, key) for key in inputs))
-    picker("route_destination", "Destino", ((key, destination_label(key, entry[3])) for key, entry in destinations.items()))
+    picker(components, children, "route_scene", "Escena inactiva", ((s['scene_id'], scene_label(s)) for s in scenes))
+    picker(components, children, "route_input", "Entradas (hasta 8)", ((key, key) for key in inputs), multiple=True)
+    picker(components, children, "route_combine", "Combinar si hay varias entradas", COMBINATIONS.items(), filterable=False)
+    picker(components, children, "route_destination", "Destino",
+           ((key, destination_label(key, entry[3])) for key, entry in destinations.items()))
     children.append("route_bindings")
     bindings = path("draft/routeBindings")
     components.append({"id": "route_bindings", "component": "TextField",
                        "label": "Parámetros del destino, por ejemplo N=3", "value": bindings})
     button(components, children, "create_route", "Agregar ruta a la escena", "createRoute",
            scene=path("draft/route_scene"), input=path("draft/route_input"),
-           destination=path("draft/route_destination"), bindings=bindings)
+           combine=path("draft/route_combine"), destination=path("draft/route_destination"), bindings=bindings)
+
+
+def editable_scales(scenes):
+    for scene in scenes:
+        for route in scene['routes']:
+            for index, transform in enumerate(route['transforms']):
+                if transform['type'] == 'scale_range':
+                    choice = control_id('scale', f"{scene['scene_id']}/{route['route_id']}/{route['route_version']}/{index}")
+                    yield choice, scene, route, index
+
+
+def scale_controls(components, children, scenes):
+    choices = []
+    for choice, scene, route, index in editable_scales(scenes):
+        start, end = route['transforms'][index]['out']
+        name = route.get('label') or route['route_id']
+        choices.append((choice, f"{scene['name'][:80]} · {name[:100]} · paso {index+1}: {start} → {end}"))
+        if len(choices) == ROUTE_LIMIT:
+            break
+    if not choices:
+        return
+    picker(components, children, "route_scale", "Escala de una ruta inactiva", choices)
+    for identifier, label in (("scale_start", "Salida para el inicio del rango"),
+                              ("scale_end", "Salida para el fin del rango")):
+        children.append(identifier)
+        components.append({"id": identifier, "component": "TextField", "variant": "number",
+                           "label": label, "value": path(f"draft/{identifier}")})
+    button(components, children, "set_route_scale", "Guardar valores de salida", "setRouteScale",
+           scale=path("draft/route_scale"), start=path("draft/scale_start"), end=path("draft/scale_end"))
 
 
 def stage_view(stage, state, revision):
@@ -149,7 +190,8 @@ def stage_view(stage, state, revision):
                  "activeScene": scene["name"] if scene else "Sin escena activa",
                  "status": "Salidas en pausa de seguridad" if state["stage"]["panic"]["active"] else "Ruteo disponible"}
     data = {"confirmed": confirmed, "draft": {"sceneName": "", "route_scene": [], "route_input": [],
-                                               "route_destination": [], "routeBindings": ""}}
+                                               "route_destination": [], "routeBindings": "", "route_combine": ["mean"],
+                                               "route_scale": [], "scale_start": "", "scale_end": ""}}
     children = ["stage_mode", "active_scene", "status"]
     components = [
         {"id": "root", "component": "Column", "children": children},
@@ -184,7 +226,9 @@ def stage_view(stage, state, revision):
                text + (route.get("label") or route_id)[:100], "setRouteEnabled",
                sceneId=active, routeId=route_id, routeVersion=route["route_version"],
                enabled=not route["enabled"])
-    author_route_controls(components, children, [s for s in inactive_scenes if 'routes' in s], *route_catalog(state))
+    authored_scenes = [s for s in inactive_scenes if 'routes' in s]
+    author_route_controls(components, children, authored_scenes, *route_catalog(state))
+    scale_controls(components, children, authored_scenes)
     if len(inactive_scenes) > SCENE_LIMIT or len(routes) > ROUTE_LIMIT:
         children.append("patchbay")
         components.append({"id": "patchbay", "component": "Text",
@@ -266,6 +310,10 @@ def create_stage_router(stage):
                 if change.sourceComponentId != "create_route":
                     raise HTTPException(422, "El control no corresponde a la creación de rutas.")
                 publish_route(stage, state, revision, ctx)
+            elif change.name == "setRouteScale" and isinstance(ctx, SetRouteScale):
+                if change.sourceComponentId != "set_route_scale":
+                    raise HTTPException(422, "El control no corresponde a la escala de la ruta.")
+                update_route_scale(stage, state, revision, ctx)
             else:
                 raise HTTPException(422, "La acción no corresponde al ruteo.")
         except WeaverError as exc:
@@ -293,9 +341,9 @@ def publish_route(stage, state, revision, context):
     if scene is None or 'routes' not in scene or scene_id == state['stage']['active_scene_id']:
         raise HTTPException(409, "Elegí una escena de ruteos inactiva.")
     inputs, destinations = route_catalog(state)
-    source, = context.input
+    sources = context.input
     destination, = context.destination
-    if source not in inputs or destination not in destinations:
+    if len(set(sources)) != len(sources) or any(source not in inputs for source in sources) or destination not in destinations:
         raise HTTPException(422, "La entrada o el destino ya no está disponible.")
     instrument, capability, argument, parameters = destinations[destination]
     bindings = {}
@@ -309,13 +357,31 @@ def publish_route(stage, state, revision, context):
         not spec['bounds'][0] <= bindings[name] <= spec['bounds'][1] for name, spec in parameters.items()
     ):
         raise HTTPException(422, "Completá los parámetros dentro del rango del destino.")
-    source_range, destination_range = inputs[source], argument['range']
-    transforms = [] if source_range == destination_range else [
-        {"type": "scale_range", "in": source_range, "out": destination_range, "clamp": True},
-    ]
+    transforms = []
+    source_range = inputs[sources[0]]
+    if len(sources) > 1:
+        operator, = context.combine
+        transforms.append({"type": "combine", "operator": operator})
+        source_range = _combine_range(operator, [tuple(inputs[source]) for source in sources], None)
+    transforms.append({"type": "scale_range", "in": list(source_range), "out": argument['range'], "clamp": True})
     route = {"route_id": f"route-{uuid4().hex}", "route_version": 1, "enabled": True,
-             "label": f"{source} → {destination}", "inputs": [{"channel": source}], "transforms": transforms,
+             "label": f"{', '.join(sources)} → {destination}", "inputs": [{"channel": source} for source in sources], "transforms": transforms,
              "destination": {"instrument_id": instrument, "capability": capability, "argument": argument['name'],
                              "bindings": bindings},
              "validity": {"held": "accept", "min_confidence": 0, "invalid": "suppress"}}
     stage.command("route.create", {"scene_id": scene_id, "route": route, "expected_stage_revision": revision})
+
+
+def update_route_scale(stage, state, revision, context):
+    active = state['stage']['active_scene_id']
+    scenes = (s for s in state['scenes'] if 'routes' in s and s['scene_id'] != active)
+    selected, = context.scale
+    match = next(((scene, route, index) for key, scene, route, index in editable_scales(scenes) if key == selected), None)
+    if match is None:
+        raise HTTPException(409, "La escala cambió. Volvé a seleccionarla.")
+    scene, route, index = match
+    version = route['route_version']
+    route['route_version'] += 1
+    route['transforms'][index]['out'] = [context.start, context.end]
+    stage.command("route.update", {"scene_id": scene['scene_id'], "route_id": route['route_id'],
+                                  "route": route, "expected_route_version": version, "expected_stage_revision": revision})

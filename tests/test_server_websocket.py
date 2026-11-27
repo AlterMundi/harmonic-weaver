@@ -113,7 +113,7 @@ def test_router_authors_inactive_scenes_in_the_native_stage():
 
 
 def test_router_prepares_a_route_from_stage_contracts_without_activating_it():
-    engine, recorder, *_ = ready_engine(channels={"modulation": (0.0, 2.0)})
+    engine, recorder, *_ = ready_engine(channels={"modulation": (0.0, 2.0), "pressure": (-1.0, 1.0)})
     engine.upsert_scene(scene(), engine.stage_revision)
     engine.switch_scene("main", 1, engine.stage_revision)
     engine.upsert_scene(scene("next"), engine.stage_revision)
@@ -126,10 +126,10 @@ def test_router_prepares_a_route_from_stage_contracts_without_activating_it():
             confirmed = view["dataModel"]["confirmed"]
             choices = {c["id"]: c["options"] for c in view["components"] if c["component"] == "ChoicePicker"}
             assert choices["route_scene"] == [{"label": "Next · 0 rutas", "value": "next"}]
-            assert {item["value"] for item in choices["route_input"]} == {"sensor.modulation"}
+            assert {item["value"] for item in choices["route_input"]} == {"sensor.modulation", "sensor.pressure"}
             context = {"sessionId": confirmed["sessionId"], "revision": confirmed["revision"],
-                       "scene": ["next"], "input": ["sensor.modulation"],
-                       "destination": ["synth.voice_gain.gain"], "bindings": "N=3"}
+                       "scene": ["next"], "input": ["sensor.modulation", "sensor.pressure"],
+                       "destination": ["synth.voice_gain.gain"], "bindings": "N=3", "combine": ["sum"]}
 
             def write(**fields):
                 return client.post("/api/a2ui/router/actions", json={"version": "1.0", "action": {
@@ -141,18 +141,41 @@ def test_router_prepares_a_route_from_stage_contracts_without_activating_it():
             assert write(bindings="N=99").status_code == 422
             assert write(bindings="N=2,N=3").status_code == 422
             assert write(input=["sensor.unknown"]).status_code == 422
+            assert write(input=["sensor.pressure"] * 2).status_code == 422
             assert write().status_code == 200
             assert write().status_code == 409
             changes = live.receive_json()
             picker = next(c for c in changes[1]["updateComponents"]["components"] if c["id"] == "route_scene")
             assert picker["options"] == [{"label": "Next · 1 ruta", "value": "next"}]
+            scale, = next(c["options"] for c in changes[1]["updateComponents"]["components"] if c["id"] == "route_scale")
+
+            def scale_write(revision, start="0.8", end="0.2", selected=scale["value"]):
+                return client.post("/api/a2ui/router/actions", json={"version": "1.0", "action": {
+                    "surfaceId": "router", "name": "setRouteScale", "sourceComponentId": "set_route_scale",
+                    "timestamp": "2026-11-27T03:00:00Z", "context": {
+                        "sessionId": confirmed["sessionId"], "revision": revision,
+                        "scale": [selected], "start": start, "end": end,
+                    },
+                }})
+
+            revision = changes[0]["updateDataModel"]["value"]["revision"]
+            assert scale_write(revision, start="inf").status_code == 422
+            assert scale_write(revision, start="2", end="3").status_code == 422
+            assert scale_write(revision).status_code == 200
+            fresh = live.receive_json()
+            fresh_scale, = next(c["options"] for c in fresh[1]["updateComponents"]["components"] if c["id"] == "route_scale")
+            assert fresh_scale["label"].endswith("0.8 → 0.2")
+            assert fresh_scale["value"] != scale["value"]
+            assert scale_write(revision + 1).status_code == 409
 
     state = engine.snapshot(("stage", "scenes"))
     draft = next(item for item in state["scenes"] if item["scene_id"] == "next")
     route_written, = draft["routes"]
     assert route_written["destination"]["bindings"] == {"N": 3}
-    assert route_written["transforms"] == [{"type": "scale_range", "in": [0.0, 2.0],
-                                           "out": [0.0, 1.0], "clamp": True}]
+    assert route_written["route_version"] == 2
+    assert route_written["transforms"] == [{"type": "combine", "operator": "sum"},
+                                           {"type": "scale_range", "in": [-1.0, 3.0],
+                                            "out": [0.8, 0.2], "clamp": True}]
     assert state["stage"]["active_scene_id"] == "main"
     assert state["stage"]["activation_generation"] == generation
     assert tuple(recorder.records) == outputs

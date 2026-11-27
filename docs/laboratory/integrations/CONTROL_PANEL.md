@@ -300,12 +300,16 @@ and disable an existing route against the active Stage revision. It can
 also create an empty scene or duplicate the active scene without activating
 the result. Stage stores those scenes for the life of the router process.
 The private name draft stays in the individual projection while confirmed
-scene changes reach other open projections. Ruteos can prepare a
-single-input route in an inactive plain scene. Choices come from the Stage
-registry. The author supplies any required destination parameters. Stage
-validates the binding and normalizes differing ranges with the same
-`scale_range` used by the native patchbay. The full patchbay remains the
-editor for transforms, combined inputs and generated scene geometry. On
+scene changes reach other open projections. Ruteos can prepare a route in
+an inactive plain scene with up to eight inputs from the Stage registry.
+Stage validates destination parameters, combines inputs by mean, sum,
+minimum or maximum and maps the combined signal into the destination's
+declared range. The projection also edits an existing `scale_range`
+step's output endpoints, including reverse mappings. The scene remains
+inactive and the edit compares the exact route version even when a view has
+already received a newer Stage revision. The native patchbay retains the
+other transforms, weighted or order-sensitive combinations and generated
+scene geometry. On
 Legion the ordinary launcher moved from stopped to ready, reused its
 running service, and switched a temporary empty scene through
 A2UI. The native Stage socket confirmed the change and the receiver
@@ -324,6 +328,14 @@ The initial projection was 63,944 bytes, within the receiver's limit.
 Two Chromium views received the change and kept their own name drafts.
 No drivers or physical output were started. The receiving rollback is the
 reverse of `route-authoring.patch` in the router record.
+
+The later transform update on Legion verified a sum of `midi.modwheel` and
+`ecg.bpm` feeding Spatializer band 3 in a disposable Stage using receiving
+contracts. It saved a reversed scale, observed the native scene definition,
+rejected the previous scale selection and kept the activation generation.
+Two Chromium views received the route and the changed scale without losing
+their independent drafts. The receiving rollback is the reverse of
+`route-transforms.patch` in the existing router record.
 
 The November 27 authoring update was applied to the two Stage projection
 files in the existing Legion checkout after checking that the router was
