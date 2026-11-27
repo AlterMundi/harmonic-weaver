@@ -175,7 +175,7 @@ Home deployment `harmonic-lab-a2ui-guitar-c8bea0b6` completed in the
 existing protected service. The package digest begins `c8bea0b6` and
 the immediate rollback digest begins `c262142c`. The protected App and the
 public navigation alias retain their existing identities and audiences.
-The active operator profile enables only the Guitar projection on Legion.
+This first operator profile enabled only the Guitar projection on Legion.
 The package keeps the workshop path and instrument deep link, explicit
 request acknowledgment, and the existing voice-input setting.
 
@@ -187,6 +187,18 @@ shows a manual retry, and refreshing does not repeat it. The Sin audio
 setting is offered only when the receiver's launcher reports support.
 The installed Legion launcher still uses its saved JACK configuration.
 The rollout retains the prior Home package `c8bea0b6` and the prior agent.
+
+Legion then built and adopted the Weaver A2UI overlay based on `ac9ec67`
+over its existing `f627f34` checkout. The native dependency and model
+preflight passed. The local instrument entry and router launcher were
+preserved. Only the launcher capability flag was added to that wrapper.
+The exact source patch and wrapper preimage are retained for rollback.
+Home now selects Guitar, Weaver and Rostro through the same protected
+receiver. The panel offers Sin audio, with JACK still saved. Guitar was
+ready, Weaver and Spatializer were stopped, and their projections did
+not report readiness. No live audio or camera was started for the
+rollout. A production launch from the installed Holodeck table remains
+pending.
 
 The installed Home process read Legion through its restricted SSH route.
 At 02:31 UTC it reported Guitar ready and both audio and body stopped.
