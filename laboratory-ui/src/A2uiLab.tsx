@@ -4,10 +4,13 @@ import {a2uiBase, follow, LabSurfaceView, processor as createProcessor, type Lab
 import "./style.css";
 import "./A2uiLab.css";
 
+const mainSurface = new URLSearchParams(location.search).get("surface") === "shaper" ? "shaper" : "weaver";
+const name = mainSurface === "shaper" ? "Shaper" : "Weaver";
+
 function Lab() {
   const [surface, setSurface] = useState<LabSurface>();
   const [online, setOnline] = useState(false);
-  const [status, setStatus] = useState("Abriendo Weaver…");
+  const [status, setStatus] = useState(`Abriendo ${name}…`);
   const [pending, setPending] = useState(false);
   const [watchSpatializer, setWatchSpatializer] = useState(false);
   const [spatializer, setSpatializer] = useState<LabSurface>();
@@ -23,8 +26,8 @@ function Lab() {
       async outboundListener(message) {
         if (!("action" in message) || busy || !connected) return;
         const instrument = message.action.surfaceId;
-        if (instrument !== "weaver" && instrument !== "spatializer") return;
-        const statusFor = instrument === "weaver" ? setStatus : setSpatialStatus;
+        if (instrument !== mainSurface && instrument !== "spatializer") return;
+        const statusFor = instrument === mainSurface ? setStatus : setSpatialStatus;
         busy = true;
         setPending(true);
         statusFor("");
@@ -53,7 +56,7 @@ function Lab() {
       },
     });
     activeProcessor.current = processor;
-    const unfollow = follow("weaver", processor, (next) => {
+    const unfollow = follow(mainSurface, processor, (next) => {
       connected = true;
       setSurface(next);
       setOnline(true);
@@ -61,7 +64,7 @@ function Lab() {
     }, () => {
       connected = false;
       setOnline(false);
-      setStatus("Reconectando con Weaver…");
+      setStatus(`Reconectando con ${name}…`);
     });
     return () => {
       lifetime.abort();
@@ -87,17 +90,17 @@ function Lab() {
   return (
     <main className="a2ui-lab">
       <a href="./">Laboratorio corporal</a>
-      <h1>Weaver</h1>
-      <section aria-label="Controles de Weaver" aria-busy={pending} inert={pending || !online}>
+      <h1>{name}</h1>
+      <section aria-label={`Controles de ${name}`} aria-busy={pending} inert={pending || !online}>
         {surface && <LabSurfaceView surface={surface} />}
       </section>
       <p role="status">{status}</p>
-      <section aria-label="Spatializer">
+      {mainSurface === "weaver" && <section aria-label="Spatializer">
         <h2>Spatializer</h2>
         {!watchSpatializer && <button type="button" onClick={() => setWatchSpatializer(true)}>Ver estado del motor</button>}
         {spatializer && <div inert={pending}><LabSurfaceView surface={spatializer} /></div>}
         <p role="status">{spatialStatus}</p>
-      </section>
+      </section>}
     </main>
   );
 }

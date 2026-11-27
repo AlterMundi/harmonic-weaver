@@ -19,6 +19,8 @@ from .store import RevisionConflict, SessionStore
 
 CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
 SURFACE = "weaver"
+MixSurface = Literal["weaver", "shaper"]
+SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
 OPERATIONS = {"apply_master": "setMaster", "apply_output": "setOutputGain", "undo": "undo", "redo": "redo"}
 
 
@@ -55,7 +57,7 @@ class PersonContext(VideoSessionContext):
 class Action(Contract):
     name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
                   "setVideoPlaying", "seekVideo", "selectVideoPerson"]
-    surfaceId: Literal["weaver"]
+    surfaceId: MixSurface
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
     context: ActionContext | VideoContext | SeekContext | PersonContext
@@ -218,7 +220,7 @@ def video_control(video):
     return data, components
 
 
-def surface(state):
+def surface(state, surface_id: MixSurface = SURFACE):
     controls = controls_state(state)
     body, audio = runtime_state(state)
     voices, voice_components = voice_controls(controls["voices"])
@@ -238,6 +240,23 @@ def surface(state):
         "shaperAcknowledgedRevision": shaper.get("acknowledged_revision", -1),
         "shaperAppliedRevision": shaper.get("applied_revision", -1) if has_audio else -1,
     }
+    mix_controls = [
+        {"id": "audio", "component": "Text", "text": path("audio")},
+        {"id": "output_gain", "component": "Slider", "label": "Nivel de salida · Shaper",
+         "min": 0, "max": 4, "steps": 400, "value": path("outputGain")},
+        *button("apply_output", "Aplicar nivel de salida", gain=path("outputGain")),
+        *voice_components,
+    ]
+    if surface_id == "shaper":
+        for key in ("body", "master"):
+            del data[key]
+        return data, [
+            {"id": "root", "component": "Column", "children": ["preset", "fundamental", "audio",
+                 "output_gain", "apply_output", "voice_gains"]},
+            {"id": "preset", "component": "Text", "text": path("preset")},
+            {"id": "fundamental", "component": "Text", "text": path("fundamental")},
+            *mix_controls,
+        ]
     history = [
         component_id for component_id in ("undo", "redo")
         if controls[f"can_{component_id}"]
@@ -255,11 +274,7 @@ def surface(state):
         *button("undo", "Deshacer"),
         *button("redo", "Rehacer"),
         {"id": "body", "component": "Text", "text": path("body")},
-        {"id": "audio", "component": "Text", "text": path("audio")},
-        {"id": "output_gain", "component": "Slider", "label": "Nivel de salida · Shaper",
-         "min": 0, "max": 4, "steps": 400, "value": path("outputGain")},
-        *button("apply_output", "Aplicar nivel de salida", gain=path("outputGain")),
-        *voice_components,
+        *mix_controls,
     ]
     if controls["video"] is not None:
         data["video"], video_components = video_control(controls["video"])
@@ -268,11 +283,11 @@ def surface(state):
     return data, components
 
 
-def update_messages(state):
-    data, components = surface(state)
+def update_messages(state, surface_id: MixSurface = SURFACE):
+    data, components = surface(state, surface_id)
     return [
-        {"version": "1.0", "updateDataModel": {"surfaceId": SURFACE, "path": "/", "value": data}},
-        {"version": "1.0", "updateComponents": {"surfaceId": SURFACE, "components": components}},
+        {"version": "1.0", "updateDataModel": {"surfaceId": surface_id, "path": "/", "value": data}},
+        {"version": "1.0", "updateComponents": {"surfaceId": surface_id, "components": components}},
     ]
 
 
@@ -524,17 +539,39 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
     endpoints = APIRouter()
     native = APIRouter()
 
-    @endpoints.get("/weaver")
-    def read_surface():
-        return JSONResponse([initial_message(SURFACE, *surface(snapshot()))], headers={"Cache-Control": "no-store"})
+    def mount_mix(surface_id: MixSurface):
+        def current():
+            return surface(snapshot(), surface_id)
 
-    @endpoints.websocket("/weaver/live")
-    async def weaver_live(websocket: WebSocket):
-        await project(websocket, local_request, SURFACE, lambda: surface(snapshot()), .1)
+        @endpoints.get(f"/{surface_id}")
+        def read_surface():
+            return JSONResponse([initial_message(surface_id, *current())],
+                                headers={"Cache-Control": "no-store"})
 
-    @endpoints.get("/weaver/events")
-    async def weaver_events():
-        return event_stream(SURFACE, lambda: surface(snapshot()), .1)
+        @endpoints.websocket(f"/{surface_id}/live")
+        async def live(websocket: WebSocket):
+            await project(websocket, local_request, surface_id, current, .1)
+
+        @endpoints.get(f"/{surface_id}/events")
+        async def events():
+            return event_stream(surface_id, current, .1)
+
+        @endpoints.post(f"/{surface_id}/actions")
+        def perform_action(envelope: ActionEnvelope):
+            action = envelope.action
+            if action.surfaceId != surface_id or (surface_id == "shaper" and action.name not in SHAPER_ACTIONS):
+                raise HTTPException(422, "El control no pertenece a este instrumento.")
+            try:
+                apply_control(store, domain_command(action), runtime)
+            except RevisionConflict:
+                return JSONResponse({
+                    "message": "El laboratorio cambió en otra interfaz. Revisá el estado y volvé a intentarlo.",
+                    "messages": update_messages(snapshot(), surface_id),
+                }, status_code=409)
+            return update_messages(snapshot(), surface_id)
+
+    mount_mix("weaver")
+    mount_mix("shaper")
 
     @endpoints.get("/rostro")
     def read_face():
@@ -562,17 +599,6 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
         except RevisionConflict as exc:
             raise HTTPException(409, str(exc)) from exc
         return initial_message("rostro", *face_surface(tuning))
-
-    @endpoints.post("/weaver/actions")
-    def perform_action(envelope: ActionEnvelope):
-        try:
-            apply_control(store, domain_command(envelope.action), runtime)
-        except RevisionConflict:
-            return JSONResponse({
-                "message": "El laboratorio cambió en otra interfaz. Revisá el estado y volvé a intentarlo.",
-                "messages": update_messages(snapshot()),
-            }, status_code=409)
-        return update_messages(snapshot())
 
     native.include_router(endpoints, prefix="/api/a2ui")
     native.include_router(spatializer_router(spatializer, local_request, spatializer_write))

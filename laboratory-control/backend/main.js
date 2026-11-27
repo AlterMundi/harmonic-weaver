@@ -6,7 +6,7 @@ const csrf=crypto.randomBytes(24).toString('hex');
 const pending=new Map();
 const projectionReads=new Map();
 const projectionStreams=new Set();
-const projectionSurfaces=new Set(['weaver','rostro','spatializer','guitar']);
+const projectionSurfaces=new Set(['weaver','shaper','rostro','spatializer','guitar']);
 function config(){const x=JSON.parse(fs.readFileSync(path.join(state,'control.json'),'utf8'));if(!Array.isArray(x.hosts)||x.hosts.length>8)throw Error('Invalid receiving configuration');return x;}
 function host(id){return config().hosts.find(x=>x.id===id);}
 function connectReceiver(h,request){

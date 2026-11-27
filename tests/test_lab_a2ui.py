@@ -4,12 +4,12 @@ import pytest
 from harmonic_weaver.lab.app import create_app
 
 
-def action(client, name, component, revision, **context):
+def action(client, name, component, revision, *, projection="weaver", **context):
     target = client.get("/api/lab/controls").json()["session_id"]
-    return client.post("/api/a2ui/weaver/actions", json={
+    return client.post(f"/api/a2ui/{projection}/actions", json={
         "version": "1.0",
         "action": {
-            "name": name, "surfaceId": "weaver", "sourceComponentId": component,
+            "name": name, "surfaceId": projection, "sourceComponentId": component,
             "timestamp": "2026-11-23T00:00:00Z",
             "context": {"sessionId": target, "revision": revision, **context},
         },
@@ -18,6 +18,33 @@ def action(client, name, component, revision, **context):
 
 def data(response):
     return response.json()[0]["updateDataModel"]["value"]
+
+def test_shaper_mixer_shares_weaver_state_and_limits_its_actions(tmp_path):
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        with (
+            client.websocket_connect("ws://127.0.0.1/api/a2ui/weaver/live") as weaver,
+            client.websocket_connect("ws://127.0.0.1/api/a2ui/shaper/live") as shaper,
+        ):
+            w = weaver.receive_json()[0]["createSurface"]["dataModel"]
+            s = shaper.receive_json()[0]["createSurface"]["dataModel"]
+            assert s["sessionId"] == w["sessionId"]
+            assert s["revision"] == w["revision"]
+            assert "master" not in s and "video" not in s
+            revision = s["revision"]
+            assert action(client, "setMaster", "apply_master", revision,
+                          projection="shaper", master=.2).status_code == 422
+            result = action(client, "setVoiceSwitch", "solo_2", revision,
+                            projection="shaper", voice=2, control="solo", enabled=True)
+            assert result.status_code == 200
+            assert result.json()[0]["updateDataModel"]["surfaceId"] == "shaper"
+            for viewer in (weaver, shaper):
+                assert viewer.receive_json()[0]["updateDataModel"]["value"]["voices"]["voice_2"]["solo"] is True
+            assert action(client, "setOutputGain", "apply_output", revision,
+                          projection="shaper", gain=.7).status_code == 409
+            result = action(client, "setOutputGain", "apply_output", revision + 1, gain=.7)
+            assert result.status_code == 200
+            assert shaper.receive_json()[0]["updateDataModel"]["value"]["outputGain"] == .7
+            assert client.get("/api/lab/controls").json()["output_gain"] == .7
 
 
 def test_a2ui_uses_the_ordinary_weaver_preset_and_history(tmp_path):

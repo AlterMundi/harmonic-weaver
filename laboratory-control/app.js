@@ -5,19 +5,22 @@ const params=new URLSearchParams(location.search);
 const requestedService=params.get('service');
 const stationService=Object.hasOwn(labels,requestedService)?requestedService:null;
 const surfaceByService={body:'weaver',audio:'spatializer',guitar:'guitar'};
-const projectedSurface=params.get('projection')===surfaceByService[stationService]?params.get('projection'):null;
+const projection=params.get('projection');
+const projectedSurface=projection===surfaceByService[stationService]||
+ (stationService==='body'&&projection==='shaper')?projection:null;
+const stationLabel=projectedSurface==='shaper'?'Shaper':labels[stationService];
 const showInstrument=stationService==='body'&&params.getAll('service').length===1&&
  params.getAll('view').length===1&&params.get('view')==='instrumento';
 const inProgress=job=>['queued','starting'].includes(job?.phase);
 const projectionSelected=h=>projectedSurface&&h?.projectionSurfaces?.includes(projectedSurface);
 const readyForStation=(h,s)=>s?.status==='ready'&&
-  (!projectionSelected(h)||s.projectionReady===true);
+  (!projectionSelected(h)||(projectedSurface==='shaper'?s.shaperProjectionReady:s.projectionReady)===true);
 const attemptedStations=new Set();
 let refreshing=false,revealed=false;
 if(projectedSurface){
  $('start-all').hidden=true;
  $('settings').hidden=true;
- document.querySelector('main > p').textContent='Prepará '+labels[stationService]+' para usarlo desde esta mesa.';
+ document.querySelector('main > p').textContent='Prepará '+stationLabel+' para usarlo desde esta mesa.';
 }
 function stationFailed(h){
  const job=h?.job;
@@ -27,14 +30,14 @@ function stationFailed(h){
 function showStationState(h,s){
  if(!h?.online)return;
  if(!projectionSelected(h)){notice('Esta mesa todavía no está habilitada en '+h.label+'.');return;}
- if(readyForStation(h,s)){notice(labels[stationService]+' está listo.');return;}
+ if(readyForStation(h,s)){notice(stationLabel+' está listo.');return;}
  if(!s?.installed){notice('Este instrumento no está instalado en '+h.label+'.');return;}
  if(!s.enabled){notice('Este instrumento está desactivado en '+h.label+'.');return;}
  if(inProgress(h.job)){
-  notice(h.job.services.includes(stationService)?'Preparando '+labels[stationService]+'…':'El equipo está preparando otro instrumento.');return;
+  notice(h.job.services.includes(stationService)?'Preparando '+stationLabel+'…':'El equipo está preparando otro instrumento.');return;
  }
  if(stationFailed(h)){
-  notice('No se pudo preparar '+labels[stationService]+'. Podés volver a intentar.');return;
+  notice('No se pudo preparar '+stationLabel+'. Podés volver a intentar.');return;
  }
  if(s.status==='ready')notice('El instrumento está abierto. Sus controles todavía no están disponibles en esta mesa.');
 }
@@ -66,7 +69,10 @@ function render(){
     try{
      const target=new URL(s.url,document.baseURI);
      if(target.protocol==='http:'||target.protocol==='https:'){
-      target.searchParams.set('view','instrumento');
+     if(projectedSurface==='shaper'&&readyForStation(h,s)&&projectionSelected(h)){
+      target.searchParams.set('mode','a2ui');
+      target.searchParams.set('surface','shaper');
+     }else target.searchParams.set('view','instrumento');
       open.href=target.href;
      }
     }catch(error){
@@ -130,7 +136,7 @@ async function begin(service){pending=true;render();notice('Solicitando inicio�
  const {job}=await post('api/start',request);
  const accepted=job?.id===request.id&&(service==='all'||job.services?.includes(service));
  if(chosen===request.host){
-  if(accepted)notice(projectedSurface?'Preparando '+labels[stationService]+'…':'Inicio solicitado. El estado se actualizará cuando cada interfaz esté lista.');
+  if(accepted)notice(projectedSurface?'Preparando '+stationLabel+'…':'Inicio solicitado. El estado se actualizará cuando cada interfaz esté lista.');
   else if(job?.id!==request.id&&inProgress(job))notice('Este equipo está preparando otro instrumento.');
   else notice('Inicio sin confirmar. Revisá el estado del equipo.');
  }
