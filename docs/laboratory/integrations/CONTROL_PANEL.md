@@ -9,14 +9,29 @@ Opening a Holodeck workstation passes its instrument and, where selected,
 its projection to the panel. That view offers just the instrument and makes
 at most one automatic start request when the receiver is online, the
 projection and instrument are both enabled, the service is stopped, and no
-other start is running.
+other start is running. An existing failed attempt requires an explicit retry
+even after the operator reopens the table.
 It adopts an existing readiness or start observation. Multiple receivers
 require an explicit selection. A start failure is shown in the workstation
-panel with an explicit retry; refreshes never retry the command. This flow
+panel with an explicit retry and a link to host configuration. When the
+service is up but its controls are still unavailable, the station offers
+a read-only recheck. Spatializer can explicitly prepare its separate
+projection process. Refreshes never retry a failed command. This flow
 uses the existing actor access, CSRF token, constrained receiver and launcher.
 A ready link opens the native interface on the selected workstation. An
 enabled A2UI station hands the same instrument off to Holodeck once the
 receiver confirms that its projection is ready.
+
+Panel release `b136b2a0ae1c` distinguishes a retained failure, an occupied
+launcher, and a serving process whose projection has not responded.
+Chromium regression tests cover an explicit retry after reopening a failed
+station, a read-only recheck of a running service, and one automatic start
+after an unrelated job finishes. Legion initially reported its body
+launcher stopped after a failed job. During deployment a separate request
+started it. The installed panel and Chromium station then adopted the
+ready HarMoCAP surface without sending a start or action. The failure
+journey was tested with controlled status responses. The rollback is
+`f44419afaa13`.
 
 ## Existing services, one receiving writer
 
