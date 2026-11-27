@@ -68,8 +68,24 @@ function showStationState(h,s){
 
 function selected(){return data?.hosts.find(x=>x.id===chosen);}
 function notice(s){$('notice').textContent=s;}
+function publishProjection(){
+ const h=selected(),s=h?.services.find(row=>row.id===stationService);
+ if(!params.has('service')){
+  document.dispatchEvent(new CustomEvent('lab:projection',{
+   detail:h?.online&&csrf?{host:h.id,csrf,surface:'operator'}:null,
+  }));
+  return;
+ }
+ const session=projectedSurface==='router'?s?.projectionSession:undefined;
+ const ready=projectionSelected(h)&&h.online&&readyForStation(h,s)&&csrf&&
+  (projectedSurface!=='router'||/^[a-f0-9]{16}$/.test(session??''));
+ document.dispatchEvent(new CustomEvent('lab:projection',{
+  detail:ready?{host:h.id,csrf,surface:projectedSurface,session}:null,
+ }));
+}
+document.addEventListener('lab:read-projection',publishProjection);
 function render(){
- const h=selected();$('services').replaceChildren();$('start-all').disabled=pending||!h?.online||!h.services.some(s=>s.enabled&&s.installed);
+ const h=selected();publishProjection();$('services').replaceChildren();$('start-all').disabled=pending||!h?.online||!h.services.some(s=>s.enabled&&s.installed);
  if(!h)return;
  if(!h.online)notice('No podemos conectar con '+h.label+'. Verificá que esté encendido y conectado.');
  for(const s of h.services){
@@ -92,26 +108,28 @@ function render(){
    (stationService&&inProgress(h.job))||starting||s.status==='ready'||!s.enabled||!s.installed);
   start.onclick=checkOnly?refresh:()=>begin(s.id);
   controls.append(start);
-  const open=document.createElement('a');open.textContent=projectedSurface==='rostro'?'Abrir lector en este equipo':'Abrir interfaz';open.target='_blank';open.rel='noopener';
+  const open=document.createElement('a');open.textContent=projectedSurface==='rostro'?'Abrir lector en este equipo':
+   projectedSurface==='guitar'?'Abrir controlador en este equipo':'Abrir interfaz';open.target='_blank';open.rel='noopener';
   if(s.status==='ready'&&s.url&&(!bodyCompanion||(readyForStation(h,s)&&projectionSelected(h)))){
-   open.href=s.url;
-   if(s.id==='body'&&(showInstrument||bodyCompanion)){
-    try{
-     const target=new URL(s.url,document.baseURI);
-     if(target.protocol==='http:'||target.protocol==='https:'){
-     if(projectedSurface==='rostro'){
-      target.searchParams.set('mode','face');target.searchParams.set('a2ui','1');
-     }else if(['shaper','harmocap'].includes(projectedSurface)&&readyForStation(h,s)&&projectionSelected(h)){
-      target.searchParams.set('mode','a2ui');
-      target.searchParams.set('surface',projectedSurface);
-     }else target.searchParams.set('view','instrumento');
-      open.href=target.href;
+   try{
+    const target=new URL(s.url,document.baseURI);
+    if(target.protocol==='http:'||target.protocol==='https:'){
+     if(s.id==='body'){
+      if(projectedSurface==='rostro'){
+       target.searchParams.set('mode','face');target.searchParams.set('a2ui','1');
+      }else if(['weaver','shaper','harmocap'].includes(projectedSurface)&&projectionSelected(h)&&readyForStation(h,s)){
+       target.searchParams.set('mode','a2ui');target.searchParams.set('surface',projectedSurface);
+      }else if(showInstrument)target.searchParams.set('view','instrumento');
      }
-    }catch(error){
-     if(!(error instanceof TypeError))throw error;
+     open.href=target.href;
     }
+   }catch(error){
+    if(!(error instanceof TypeError))throw error;
    }
-  }else{open.className='disabled';open.setAttribute('aria-disabled','true');}
+  }
+  if(!open.hasAttribute('href')){
+   open.className='disabled';open.setAttribute('aria-disabled','true');
+  }
   controls.append(open);
   if(projectedSurface&&h.online&&projectionSelected(h)&&!readyForStation(h,s)&&
      (stationFailed(h)||!s.enabled)){

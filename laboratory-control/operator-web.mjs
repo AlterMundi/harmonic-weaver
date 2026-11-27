@@ -3,94 +3,248 @@ import {MessageProcessor} from '@a2ui/web_core/processing';
 import {basicCatalog} from '@a2ui/web_core/catalogs/basic/v1';
 
 const stationMode=new URLSearchParams(location.search).has('service');
-const mount=document.getElementById('operator-a2ui');
-if(!stationMode&&mount){
- const select=document.getElementById('host');
- const feedback=document.getElementById('operator-feedback');
- let generation=0,stream,view,processor,submitting=false,csrf,selected;
- const url=(host,suffix='')=>'api/a2ui/operator'+suffix+'?'+new URLSearchParams({host});
- async function send(message,visit,host){
-  if(visit!==generation||submitting||message.action?.surfaceId!=='operator')return;
-  submitting=true;
-  feedback.textContent='Confirmando la operación…';
-  try{
-   const response=await fetch(url(host,'/actions'),{method:'POST',credentials:'same-origin',
-    signal:AbortSignal.timeout(20000),headers:{'Content-Type':'application/json','X-Lab-CSRF':csrf},
-    body:JSON.stringify(message)});
-   const receipt=await response.json();
-   if(visit!==generation)return;
-   feedback.textContent=response.ok?(message.action.name==='saveProfile'?'Configuración guardada.':'Inicio solicitado.'):
-    receipt.message||'No se pudo confirmar la operación. Revisá el estado.';
-  }catch{
-   if(visit===generation)feedback.textContent='No se pudo confirmar la operación. Revisá el estado.';
-  }finally{
-   if(visit===generation)submitting=false;
-  }
+const mount=document.getElementById(stationMode?'projection-a2ui':'operator-a2ui');
+const feedback=document.getElementById(stationMode?'projection-feedback':'operator-feedback');
+const refresh=document.getElementById('refresh');
+const mediaId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
+const routeId=value=>typeof value==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}(?:\.(?:[0-9]|[12][0-9]|3[01]))?$/.test(value);
+
+if(mount){
+ let current,stream,processor,view,action,identity,voiceRoute='',failed=false;
+ let video,videoTarget,reviewedTake,takeDownloads,downloadKey;
+
+ function endpoint(suffix, {route=false}={}){
+  const query=new URLSearchParams({host:current.host});
+  if(current.session)query.set('session',current.session);
+  if(route&&voiceRoute)query.set('voice_route',voiceRoute);
+  return 'api/a2ui/'+current.surface+suffix+'?'+query;
  }
- function disconnect(){
+ function clearVideo(){
+  if(!video)return;
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  video.remove();
+  video=videoTarget=reviewedTake=null;
+ }
+ function syncPlayback(){
+  const target=videoTarget;
+  if(!target||!video||video.readyState<1)return;
+  if(!target.playing)video.pause();
+  const tolerance=target.playing?1:.05;
+  if(!video.seeking&&Math.abs(video.currentTime-target.position)>tolerance)
+   video.currentTime=Math.max(0,Math.min(target.position,video.duration));
+  if(target.playing&&video.paused)void video.play().catch(()=>{});
+ }
+ function showVideo(suffix,target,review){
+  videoTarget=target;
+  if(!video){
+   video=document.createElement('video');
+   video.playsInline=true;
+   video.preload='metadata';
+   video.setAttribute('aria-label','Video de HarMoCAP');
+   video.onloadedmetadata=syncPlayback;
+   video.onseeked=syncPlayback;
+   video.onerror=()=>{if(video?.error)feedback.textContent='El video no está disponible en esta mesa.';};
+   mount.prepend(video);
+  }
+  video.controls=review;
+  video.muted=!review;
+  const url=new URL(endpoint(suffix),document.baseURI).href;
+  if(video.src!==url)video.src=url;
+  if(review)void video.play().catch(()=>{});
+  else syncPlayback();
+ }
+ const read=path=>processor.getSurface(current.surface)?.dataModel.get(path);
+ function followVideo(){
+  const take=read('/preparedTake');
+  showTakeDownloads(take);
+  if(reviewedTake&&reviewedTake===takePath(take))return;
+  reviewedTake=null;
+  const target=read('/videoPreview');
+  if(!target||![target.sessionId,target.jobId,target.generation].every(mediaId)||
+     typeof target.playing!=='boolean'||!Number.isFinite(target.position)){clearVideo();return;}
+  showVideo('/preview/'+[target.sessionId,target.jobId,target.generation].join('/'),target,false);
+ }
+ function takePath(take,format='mp4'){
+  return take&&[take.sessionId,take.exportId,take[format]].every(mediaId)?
+   [take.sessionId,take.exportId,take[format]].join('/'):'';
+ }
+ function showTakeDownloads(take){
+  const files=['mp4','mkv'].map(format=>[format,takePath(take,format)]).filter(([,path])=>path);
+  const key=JSON.stringify(files);
+  if(downloadKey===key)return;
+  downloadKey=key;
+  takeDownloads?.remove();
+  takeDownloads=null;
+  if(!files.length)return;
+  takeDownloads=document.createElement('p');
+  takeDownloads.className='controls';
+  for(const [format,path] of files){
+   const link=document.createElement('a');
+   link.href=endpoint('/take/'+path+'/'+format);
+   link.download='';
+   link.textContent='Descargar '+format.toUpperCase();
+   takeDownloads.append(link);
+  }
+  mount.append(takeDownloads);
+ }
+ function download(suffix){
+  const link=document.createElement('a');
+  link.href=endpoint(suffix);
+  link.download='';
+  document.body.append(link);
+  link.click();
+  link.remove();
+ }
+ function close(){
   stream?.close();
   stream=null;
-  view.remove();
-  view=null;
+  action?.abort();
+  action=null;
   processor=null;
- }
- function open(host){
-  if(!host||(host===selected&&stream))return;
-  const visit=++generation;
-  submitting=false;
-  selected=host;
-  stream?.close();
   view?.remove();
   view=null;
+  clearVideo();
+  showTakeDownloads(null);
+  document.body.classList.remove('operator-active');
+ }
+ function localAction(message){
+  const {name,sourceComponentId,context={}}=message.action;
+  if(current.surface==='weaver'&&name==='showVoiceRoute'){
+   const selection=context.selection;
+   if(Array.isArray(selection)&&selection.length===1&&routeId(selection[0])){
+    voiceRoute=selection[0];
+   }else if(sourceComponentId==='return_to_weaver'&&Array.isArray(selection)&&selection.length===0){
+    voiceRoute='';
+   }else{
+    feedback.textContent='Elegí una conexión para editar.';
+    return true;
+   }
+   connect();
+   return true;
+  }
+  if(current.surface==='spatializer'&&name==='downloadSpatializerTake'){
+   const {take,edition}=context;
+   if(mediaId(take)&&typeof edition==='string'&&/^[a-f0-9]{64}$/.test(edition)&&read('/takes')?.[take]?.edition===edition)
+    download('/takes/'+take+'/'+edition);
+   return true;
+  }
+  if(current.surface==='harmocap'&&name==='reviewPreparedTake'){
+   const path=takePath(context.take);
+   if(path&&path===takePath(read('/preparedTake'))){
+    if(reviewedTake===path)followVideoAfterReview();
+    else{
+     reviewedTake=path;
+     showVideo('/preview/'+path,null,true);
+    }
+   }
+   return true;
+  }
+  return false;
+ }
+ function followVideoAfterReview(){
+  reviewedTake=null;
+  followVideo();
+ }
+ async function send(message,owner){
+  if(stream!==owner||failed||action||!view||message.action?.surfaceId!==current.surface||
+     current.surface==='guitar')return;
+  if(localAction(message))return;
+  const controller=new AbortController();
+  action=controller;
+  feedback.textContent='Confirmando la operación…';
+  try{
+   const response=await fetch(endpoint('/actions'),{method:'POST',credentials:'same-origin',
+    signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]),
+    headers:{'Content-Type':'application/json','X-Lab-CSRF':current.csrf},body:JSON.stringify(message)});
+   if(stream!==owner)return;
+   if(response.ok){
+    feedback.textContent=current.surface==='operator'?
+     (message.action.name==='saveProfile'?'Configuración guardada.':'Inicio solicitado.'):'';
+   }else{
+    const result=await response.json();
+    const detail=result.message??result.detail;
+    feedback.textContent=typeof detail==='string'?detail:'No se pudo aplicar el cambio. Revisá el estado.';
+   }
+  }catch{
+   if(stream===owner)feedback.textContent='No se pudo confirmar la operación. Revisá el estado.';
+  }finally{
+   if(action===controller)action=null;
+  }
+ }
+ function connect(){
+  close();
+  failed=false;
+  feedback.textContent='Cargando controles…';
+  const {surface}=current;
+  const owner=new EventSource(endpoint('/events',{route:true}));
+  stream=owner;
   processor=new MessageProcessor([basicCatalog],undefined,{
    unifiedOutbound:true,
    validationConfig:{targetVersion:'1.0',allowOrphanComponents:true,allowDanglingReferences:true,allowMissingRoot:true},
-   outboundListener:message=>void send(message,visit,host),
+   outboundListener:message=>void send(message,owner),
   });
-  const connection=new EventSource(url(host,'/events'));
-  stream=connection;
-  connection.onmessage=event=>{
-   if(visit!==generation)return;
+  function offline({terminal=false}={}){
+   if(stream!==owner||failed&&!terminal)return;
+   failed=true;
+   if(terminal)owner.close();
+   action?.abort();
+   if(view)view.inert=true;
+   clearVideo();
+   showTakeDownloads(null);
+   feedback.textContent=terminal?'No se pudieron leer los controles. Actualizá el estado para reintentar.':
+    'Se perdió la conexión con el instrumento.';
+  }
+  owner.onmessage=event=>{
+   if(stream!==owner)return;
    try{
     const messages=JSON.parse(event.data);
-    if(view&&messages[0]?.createSurface?.surfaceId==='operator'){
+    if(failed&&!messages[0]?.createSurface)return;
+    if(!Array.isArray(messages)||!messages.length||!messages.every(message=>{
+     const document=message.createSurface??message.updateComponents??message.updateDataModel;
+     return message.version==='1.0'&&document?.surfaceId===surface;
+    }))throw Error();
+    if(view&&messages[0]?.createSurface){
      view.remove();
      view=null;
-     processor.processMessages({version:'1.0',deleteSurface:{surfaceId:'operator'}});
+     processor.processMessages({version:'1.0',deleteSurface:{surfaceId:surface}});
     }
-    const errors=processor.processMessagesWithErrors(messages);
-    if(errors.length)throw Error('Invalid operator document');
+    if(processor.processMessagesWithErrors(messages).length)throw Error();
     if(!view){
-     const surface=processor.getSurface('operator');
-     if(!surface)return;
+     const live=processor.getSurface(surface);
+     if(!live)return;
      view=document.createElement('a2ui-surface');
      mount.append(view);
-     view.surface=surface;
-     document.body.classList.add('operator-active');
-     feedback.textContent='';
+     view.surface=live;
+     if(surface==='operator')document.body.classList.add('operator-active');
+     feedback.textContent=surface==='guitar'?'Los ajustes y la prueba se hacen en el controlador del equipo.':'';
     }
-   }catch{
-    if(view){view.inert=true;feedback.textContent='La configuración del equipo no se pudo actualizar.';}
-    connection.close();
-    stream=null;
-   }
+    failed=false;
+    if(surface==='harmocap')followVideo();
+   }catch{offline({terminal:true});}
   };
-  connection.onerror=()=>{
-   if(visit!==generation||!document.body.classList.contains('operator-active'))return;
-   if(view)view.inert=true;
-   feedback.textContent='Se perdió la conexión con el equipo. Actualizá el estado para reintentar.';
-  };
+  owner.onerror=()=>offline();
  }
- fetch('api/status',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(18000)})
-  .then(response=>response.ok?response.json():null).then(status=>{
-   if(!status?.hosts?.length||!status.csrf)return;
-   csrf=status.csrf;
-   select.addEventListener('change',()=>open(select.value));
-   document.getElementById('refresh').addEventListener('click',()=>{
-    if(view)disconnect();
-    open(select.value||selected);
-   });
-   open(select.value||status.hosts[0].id);
-  }).catch(()=>{});
- window.addEventListener('pagehide',()=>{generation++;stream?.close();},{once:true});
+ function select(next){
+  const key=next?JSON.stringify([next.host,next.surface,next.session]):null;
+  if(identity===key){
+   current=next;
+   return;
+  }
+  identity=key;
+  current=next;
+  voiceRoute='';
+  close();
+  if(current)connect();
+  else feedback.textContent='';
+ }
+
+ document.addEventListener('lab:projection',event=>select(event.detail));
+ document.dispatchEvent(new Event('lab:read-projection'));
+ refresh.addEventListener('click',()=>{
+  if(current&&failed)connect();
+ });
+ window.addEventListener('pagehide',close);
+ window.addEventListener('pageshow',event=>{if(event.persisted&&current)connect();});
 }
