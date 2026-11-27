@@ -8,10 +8,13 @@ const feedback=document.getElementById(stationMode?'projection-feedback':'operat
 const refresh=document.getElementById('refresh');
 const mediaId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
 const routeId=value=>typeof value==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}(?:\.(?:[0-9]|[12][0-9]|3[01]))?$/.test(value);
+const presetEdition=/^([a-z0-9][a-z0-9_-]{0,79}):([a-f0-9]{64})$/;
+const presetFileLimit=256*1024;
 
 if(mount){
  let current,stream,processor,view,action,identity,voiceRoute='',failed=false;
  let video,videoTarget,reviewedTake,takeDownloads,downloadKey;
+ let presetControls,presetSession;
 
  function endpoint(suffix, {route=false}={}){
   const query=new URLSearchParams({host:current.host});
@@ -97,6 +100,80 @@ if(mount){
   link.click();
   link.remove();
  }
+ function clearPresetControls(){
+  presetControls?.remove();
+  presetControls=presetSession=null;
+ }
+ function syncPresetControls(){
+  const session=read('/sessionId');
+  if(voiceRoute||!mediaId(session)){clearPresetControls();return;}
+  if(presetSession!==session){
+   clearPresetControls();
+   presetSession=session;
+   presetControls=document.createElement('fieldset');
+   const title=document.createElement('legend');
+   title.textContent='Archivos de presets';
+   const saveFile=document.createElement('button');
+   saveFile.type='button';
+   saveFile.textContent='Descargar preset seleccionado';
+   saveFile.onclick=()=>{
+    if(failed||action||presetSession!==read('/sessionId'))return;
+    const selection=read('/presetSelection');
+    const edition=Array.isArray(selection)&&selection.length===1&&typeof selection[0]==='string'?
+     presetEdition.exec(selection[0]):null;
+    if(edition)download('/preset-file/'+edition[1]+'/'+edition[2]);
+    else feedback.textContent='Elegí un preset guardado para descargarlo.';
+   };
+   const label=document.createElement('label');
+   label.textContent='Archivo JSON de Weaver';
+   const input=document.createElement('input');
+   input.type='file';
+   input.accept='.json,application/json';
+   label.append(document.createElement('br'),input);
+   const upload=document.createElement('button');
+   upload.type='button';
+   upload.textContent='Guardar preset nuevo';
+   upload.disabled=true;
+   input.onchange=()=>{
+    const file=input.files[0];
+    const valid=file&&/\.json$/i.test(file.name)&&file.size>0&&file.size<=presetFileLimit;
+    upload.disabled=!valid;
+    if(file&&!valid){
+     input.value='';
+     feedback.textContent='Elegí un JSON de Weaver de hasta 256 KiB.';
+    }
+   };
+   upload.onclick=()=>{
+    const file=input.files[0];
+    if(!file||!presetControls?.isConnected||presetSession!==read('/sessionId')||failed||action)return;
+    input.value='';
+    upload.disabled=true;
+    void importPreset(file,session,stream);
+   };
+   presetControls.append(title,saveFile,label,upload);
+  }
+  if(!presetControls?.isConnected)mount.append(presetControls);
+ }
+ async function importPreset(file,session,owner){
+  const controller=new AbortController();
+  action=controller;
+  feedback.textContent='Guardando preset…';
+  try{
+   const url=new URL(endpoint('/preset-file'),document.baseURI);
+   url.searchParams.set('session_id',session);
+   const response=await fetch(url,{method:'POST',credentials:'same-origin',body:file,
+    headers:{'Content-Type':'application/json','X-Lab-CSRF':current.csrf},
+    signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20000)])});
+   if(stream!==owner||failed)return;
+   const receipt=await response.json();
+   feedback.textContent=response.status===201&&typeof receipt.name==='string'?'Preset guardado · '+receipt.name:
+    typeof receipt.message==='string'?receipt.message:'No se pudo confirmar el guardado. Revisá la lista antes de reintentar.';
+  }catch{
+   if(stream===owner&&!failed)feedback.textContent='No se pudo confirmar el guardado. Revisá la lista antes de reintentar.';
+  }finally{
+   if(action===controller)action=null;
+  }
+ }
  function close(){
   stream?.close();
   stream=null;
@@ -107,6 +184,7 @@ if(mount){
   view=null;
   clearVideo();
   showTakeDownloads(null);
+  clearPresetControls();
   document.body.classList.remove('operator-active');
  }
  function localAction(message){
@@ -193,6 +271,7 @@ if(mount){
    if(view)view.inert=true;
    clearVideo();
    showTakeDownloads(null);
+   clearPresetControls();
    feedback.textContent=terminal?'No se pudieron leer los controles. Actualizá el estado para reintentar.':
     'Se perdió la conexión con el instrumento.';
   }
@@ -222,6 +301,7 @@ if(mount){
     }
     failed=false;
     if(surface==='harmocap')followVideo();
+    if(surface==='weaver')syncPresetControls();
    }catch{offline({terminal:true});}
   };
   owner.onerror=()=>offline();
