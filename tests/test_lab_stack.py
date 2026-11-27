@@ -83,3 +83,18 @@ class StackTests(unittest.TestCase):
                 command=start.call_args.args[1]
                 self.assertIn('native',command);self.assertIn('Chosen Output',command);self.assertNotIn('R24 Analog Stereo',command)
             finally:stack.close()
+
+    def test_body_can_start_with_output_disabled_and_keep_the_saved_device(self):
+        with tempfile.TemporaryDirectory() as td,patch.dict('sys.modules',{'bounded_log':types.SimpleNamespace(copy_tail=lambda *_:None)}):
+            args=types.SimpleNamespace(state_dir=Path(td),spatializer_dir=Path(td),hours=0,with_weaver=False,no_guitar_controller=True,body_only=True)
+            stack=module.Stack(args)
+            try:
+                with patch.object(module,'alive',return_value=False),patch.object(stack,'wait_ready'),patch.object(stack,'start') as start,patch.dict(module.os.environ,{'HARMONIC_LAB_AUDIO_BACKEND':'disabled','HARMONIC_SHAPER_DEVICE':'Chosen Output'}):
+                    stack.run()
+                    self.assertEqual(module.os.environ['HARMONIC_SHAPER_DEVICE'],'Chosen Output')
+                self.assertEqual(start.call_count,1)
+                name,command,*_=start.call_args.args
+                self.assertEqual(name,'weaver')
+                self.assertIn('--no-audio',command)
+                self.assertNotIn('--device',command)
+            finally:stack.close()

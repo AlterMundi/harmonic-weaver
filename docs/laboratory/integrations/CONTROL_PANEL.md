@@ -65,6 +65,11 @@ edits selected instruments and the existing native/JACK/auto output configuratio
 for **future starts**, without restarting or retuning an active performance.
 No receiving device names are baked into the shared package. Reuse actual
 PortAudio/CoreAudio/JACK inventories and preserve personal presets/calibration.
+The candidate adds **Sin audio** for Weaver and Shaper. That profile starts
+the existing instrument and its owned Shaper in `--no-audio` mode, without
+opening an output or changing the saved output device. The projection shows
+audio as disabled. Select the regular audio backend before the next start
+when listening is required. Spatializer keeps its separate input and output.
 The three exact Linux JACK ports or the native CoreAudio device names remain
 explicit. Never silently substitute another camera/microphone or infer hardware
 from an accessible static UI. Body uses the host camera; Rostro uses the visiting
@@ -194,6 +199,17 @@ headless router on port 8767. Its expected `scripts/router-session.py`
 was absent from that checkout. The maintained source is `e04b627`,
 including the finite launcher, Stage factory and authenticated receiver
 panel. Runtime adoption and A2UI coverage of the patchbay remain open.
+
+On 2026-11-27, an isolated Legion run at source `3a37339` started the actual
+Weaver and owned Shaper with the existing actor's installed Python environments
+and selected HarMoCAP checkpoint. A temporary lab data directory kept saved
+settings and presets separate. The WebSocket browser client reflected one
+command in two Chromium pages. Two independent event streams observed the
+same revision, a stale write returned 409, and the typed projection action
+restored the prior gain in the native state. Rostro streamed a tuning change
+and returned to 40.4 Hz. Shaper reported no audio output and the integrated
+Spatializer surface reported its engine unconfirmed. Production ports,
+Home surface permissions and the Holodeck station were outside this trial.
 
 Close the event stream when the visitor leaves the station. The gateway
 releases the corresponding SSH process when its HTTP client disconnects.

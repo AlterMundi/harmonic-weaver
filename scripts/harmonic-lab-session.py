@@ -115,10 +115,14 @@ class Stack:
             else:
                 native=platform.system()=='Darwin'
                 backend=os.environ.get('HARMONIC_LAB_AUDIO_BACKEND','native' if native else 'jack')
-                if backend not in ('auto','native','jack'):raise ValueError('Select an existing audio backend')
+                if backend not in ('auto','native','jack','disabled'):raise ValueError('Select an existing audio backend')
                 device=os.environ.get('HARMONIC_SHAPER_DEVICE',os.environ.get('BEACON_OUTPUT_DEVICE','') if native else 'R24 Analog Stereo')
-                command=[str(ROOT/'scripts/start-laboratory.sh'),'--audio-backend',backend,'--tracking-device',os.environ.get('HARMONIC_LAB_TRACKING_DEVICE','auto' if native else 'cpu')]
-                if device:command+=['--device',device]
+                command=[str(ROOT/'scripts/start-laboratory.sh'),'--tracking-device',os.environ.get('HARMONIC_LAB_TRACKING_DEVICE','auto' if native else 'cpu')]
+                if backend=='disabled':
+                    command+=['--no-audio','--audio-backend','native']
+                else:
+                    command+=['--audio-backend',backend]
+                    if device:command+=['--device',device]
                 self.start('weaver',command,ROOT,env)
                 self.wait_ready('weaver',lambda:alive('http://127.0.0.1:8765/'),180)
         self.record('ready',audio=self.audio_snapshot,
