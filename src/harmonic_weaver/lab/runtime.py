@@ -7,14 +7,14 @@ import time
 from .audio import ShaperOutput
 from .capture import capture_availability
 from .store import RevisionConflict
-from .contracts import Calibration, PerceptionSettings
+from .contracts import BodyVolumeSettings, Calibration, PerceptionSettings
 from .kinematics import observed_xy, torso_scale
 from .media import VideoLibrary
 from .models import MotionModel
 from .perception import LiveCamera
 from .transport import Transport
 from .quality import current_quality
-from .body_volume import BodyVolume
+from .body_volume import BodyVolume, observed_aperture
 
 
 class LaboratoryRuntime:
@@ -696,18 +696,52 @@ class LaboratoryRuntime:
                             frame_time_s=self.frame.source_time_s if self.frame else None,
                             source_identity=identity, observation=observation)
 
+    def _observation_frame(self):
+        if self.kind == "camera":
+            return self._live_frame(self.camera.snapshot())
+        if self.kind == "video" and self.epoch == self.transport.epoch:
+            return self.frame
+        return None
+
+    def _observation_identity(self, frame):
+        if frame is None or not any(person.person_id == self.person_id for person in frame.persons):
+            return None
+        return {"source_revision": self.source_revision, "epoch": self.transport.epoch,
+                "stream_id": frame.stream_id, "person_id": self.person_id}
+
     def experience_mark_target(self):
         with self._lock:
-            if self.kind == "camera":
-                frame = self._live_frame(self.camera.snapshot())
-            elif self.kind == "video" and self.epoch == self.transport.epoch:
-                frame = self.frame
-            else:
+            return self._observation_identity(self._observation_frame())
+
+    def _body_pose_frame(self, preset):
+        frame = self._observation_frame()
+        if frame is not None and self.kind == "video":
+            if self.transport.position() - frame.source_time_s > preset.algorithm.max_gap_s:
                 return None
-            if frame is None or not any(person.person_id == self.person_id for person in frame.persons):
-                return None
-            return {"source_revision": self.source_revision, "epoch": self.transport.epoch,
-                    "stream_id": frame.stream_id, "person_id": self.person_id}
+        return frame
+
+    def body_pose_target(self):
+        with self._lock:
+            preset, _, _ = self.store.configuration()
+            frame = self._body_pose_frame(preset)
+            ratio, _ = observed_aperture(frame, self.person_id)
+            return self._observation_identity(frame) if ratio is not None else None
+
+    def capture_body_pose(self, posture, revision, target):
+        with self._source_lock, self._lock:
+            preset, current_revision, _ = self.store.configuration()
+            frame = self._body_pose_frame(preset)
+            if revision != current_revision:
+                raise RevisionConflict("La configuración cambió en otra interfaz.")
+            if target != self._observation_identity(frame):
+                raise RevisionConflict("Cambió la persona o la fuente que estabas observando.")
+            ratio, reason = observed_aperture(frame, self.person_id)
+            if ratio is None:
+                raise RevisionConflict(reason)
+            settings = preset.body_volume.model_dump()
+            settings[posture + "_ratio"] = ratio
+            updated = preset.model_copy(update={"body_volume": BodyVolumeSettings.model_validate(settings)})
+            return self.store.edit(updated, revision, reason="body_pose")
 
     def mark_experience(self, **target):
         with self._source_lock, self._lock:

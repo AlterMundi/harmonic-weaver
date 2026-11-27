@@ -165,6 +165,21 @@ keeps a 32-voice Unicode projection inside the receiving transport budget.
 The fixture used no camera or audio device. Installation and a live
 tracking session on Legion remain pending.
 
+### Capturing arm aperture
+
+**Guardar postura cerrada** and **Guardar postura abierta** are available
+when the selected tracked person has a current observation with visible
+wrists and torso points. The runtime samples the ratio itself. The action
+carries the observed source revision, stream, person and transport epoch,
+and checks the active preset revision and threshold order. It changes only
+the chosen threshold.
+
+Chromium saved closed and open ratios of 0.5 and 2.5 from simulated
+tracking using the native Three.js buttons. The separate web projection
+observed both values. Regression checks covered missing joints, a wrong
+person, a stale revision and unchanged activation. The candidate remains
+pending installation and physical tracking acceptance on Legion.
+
 ## HarMoCAP capture and export profiles
 
 The qualified HarMoCAP source projects the existing capture-profile library

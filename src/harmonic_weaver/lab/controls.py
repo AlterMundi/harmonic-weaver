@@ -307,13 +307,19 @@ class MarkPerformance(SessionTarget):
     action: Literal["markPerformance"] = "markPerformance"
     target: MarkObservation
 
+
+class CaptureBodyPose(RevisionTarget):
+    action: Literal["captureBodyPose"] = "captureBodyPose"
+    posture: Literal["closed", "open"]
+    target: MarkObservation
+
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetVoiceTimbre | SetOutputGain | SetShaperOutput | SetPerformanceControl |
                     SetPauseBehavior | SetMovementResponse | SetZoneResponse | SetBodyVolume | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
                     StartCapture | StopCapture | RecoverTake | PrepareTakePreview | CancelTakeExport | SelectPreparedTake | SaveTakeProfile |
                     CopyTakeExport | VerifyTakeCopy |
-                    ApplySavedPreset | ReplaceSavedPreset | SavePresetCopy | MarkPerformance,
+                    ApplySavedPreset | ReplaceSavedPreset | SavePresetCopy | MarkPerformance | CaptureBodyPose,
                     Field(discriminator="action")]
 
 
@@ -380,6 +386,10 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         if runtime is None:
             raise ValueError("No hay seguimiento para marcar.")
         return runtime.mark_experience(**command.target.model_dump())
+    if isinstance(command, CaptureBodyPose):
+        if runtime is None:
+            raise ValueError("No hay seguimiento para guardar la postura.")
+        return runtime.capture_body_pose(command.posture, command.revision, command.target.model_dump())
     if isinstance(command, (CopyTakeExport, VerifyTakeCopy)):
         if exports is None or recording_storage is None:
             raise ValueError("La copia de tomas no está disponible.")

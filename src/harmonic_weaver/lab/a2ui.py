@@ -18,6 +18,7 @@ from .controls import (
     MovementResponseTuning, SetMovementResponse, SetZoneResponse, SetBodyVolume,
     CopyTakeExport, VerifyTakeCopy,
     ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl, MarkPerformance, MarkObservation,
+    CaptureBodyPose,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
@@ -122,6 +123,11 @@ class MacroContext(Contract):
 class MarkPerformanceContext(Contract):
     sessionId: str = Field(min_length=1, max_length=128)
     target: MarkObservation
+
+
+class CaptureBodyPoseContext(MarkPerformanceContext):
+    revision: int = Field(ge=0, strict=True)
+    posture: Literal["closed", "open"]
 
 
 class ShaperOutputContext(Contract):
@@ -264,13 +270,13 @@ class Action(Contract):
                   "startCapture", "stopCapture", "recoverTake", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
                   "selectPreparedTake", "saveTakeProfile", "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
                   "setPerformanceControl", "setPauseBehavior", "setMovementResponse", "setZoneResponse",
-                  "setBodyVolume", "applyMacro", "markPerformance", "setShaperOutput"]
+                  "setBodyVolume", "captureBodyPose", "applyMacro", "markPerformance", "setShaperOutput"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
     timestamp: AwareDatetime = Field(strict=False)
     context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext |
               PauseBehaviorContext | VoiceTimbreContext | MovementResponseContext | ZoneResponseContext | BodyVolumeContext |
-              MacroContext | MarkPerformanceContext | ShaperOutputContext |
+              MacroContext | MarkPerformanceContext | CaptureBodyPoseContext | ShaperOutputContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | RecoverTakeContext | PrepareTakeContext | CopyExportContext |
@@ -423,7 +429,7 @@ def voice_timbre_controls(voices):
     ]
 
 
-def movement_controls(controls, observation):
+def movement_controls(controls, observation, pose_target):
     response, body = controls["response"], controls["body_volume"]
     data = {"movementResponse": response, "bodyVolume": body, "bodyVolumeMode": [body["mode"]]}
     tabs, components = [], []
@@ -476,6 +482,13 @@ def movement_controls(controls, observation):
                              mode=path("bodyVolumeMode"), **{key: path(f"bodyVolume/{key}") for key in (
                                  "enabled", "closed_ratio", "open_ratio", "smoothing_s",
                              )}))
+    if pose_target is not None:
+        data["bodyPoseTarget"] = pose_target
+        for posture, label in (("closed", "Guardar postura cerrada"), ("open", "Guardar postura abierta")):
+            ident = f"capture_body_pose_{posture}"
+            volume.append(ident)
+            components.extend(button(ident, label, "captureBodyPose",
+                                     posture=posture, target=path("bodyPoseTarget")))
 
     for index in range(len(response["zones"])):
         zone = index + 1
@@ -1080,7 +1093,7 @@ def preset_controls(controls, presets):
 
 
 def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), saved_videos=(), camera=None,
-            capture=None, presets=(), inbox=None, video_preview=None):
+            capture=None, presets=(), inbox=None, video_preview=None, pose_target=None):
     if surface_id == "harmocap":
         return tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbox, video_preview)
     controls = controls_state(state)
@@ -1171,7 +1184,7 @@ def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), 
     data["voiceTimbre"] = timbre
     components[0]["children"].extend(["voice_timbre_title", "voice_timbre_tabs"])
     components.extend(timbre_section)
-    motion, motion_section = movement_controls(controls, (state.get("runtime") or {}).get("body_volume") or {})
+    motion, motion_section = movement_controls(controls, (state.get("runtime") or {}).get("body_volume") or {}, pose_target)
     data.update(motion)
     components[0]["children"].extend(["movement_response_title", "movement_response_tabs"])
     components.extend(motion_section)
@@ -1245,6 +1258,8 @@ def domain_command(action: Action):
                               block_size=int(context.blockSize[0]))
     if pair == ("markPerformance", "mark_performance") and isinstance(context, MarkPerformanceContext):
         return MarkPerformance(**target, target=context.target)
+    if isinstance(context, CaptureBodyPoseContext) and pair == ("captureBodyPose", f"capture_body_pose_{context.posture}"):
+        return CaptureBodyPose(**target, revision=context.revision, posture=context.posture, target=context.target)
     if isinstance(context, PerformanceContext) and pair == ("setPerformanceControl", "apply_" + context.control):
         return SetPerformanceControl(**target, revision=context.revision, control=context.control, value=context.value)
     if isinstance(context, PauseBehaviorContext) and pair == ("setPauseBehavior", "apply_pause_behavior"):
@@ -1679,8 +1694,10 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                     ):
                         recording["profiles"] = store.capture_profile_choices()
             presets = store.preset_choices() if surface_id == "weaver" else ()
+            pose_target = runtime.body_pose_target() if runtime is not None and surface_id == "weaver" else None
             data, components = surface(state, surface_id, tracked_sources=choices, saved_videos=saved,
-                                      camera=camera, capture=recording, presets=presets, inbox=inbox, video_preview=video_preview)
+                                      camera=camera, capture=recording, presets=presets, inbox=inbox,
+                                      video_preview=video_preview, pose_target=pose_target)
             if runtime is not None and surface_id in {"weaver", "harmocap"}:
                 mark_data, mark_components = experience_mark_controls(store.experience_mark_count(),
                                                                       runtime.experience_mark_target())

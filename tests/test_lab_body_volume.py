@@ -103,3 +103,48 @@ def test_runtime_open_pose_sustains_available_voices_and_closing_silences(tmp_pa
         assert runtime.body_volume.diagnostic['state']=='missing'
         assert all(t.gain==0 for t in audio.targets)
     finally:store.close()
+
+
+def test_a2ui_body_pose_captures_only_the_current_observed_person(tmp_path):
+    from contextlib import closing
+    from fastapi.testclient import TestClient
+    from harmonic_weaver.lab.app import create_app
+    from test_lab_a2ui import action
+    from test_lab_camera_selection import setup_runtime
+
+    runtime, camera, _, store, _ = setup_runtime(tmp_path)
+    camera.snapshot = lambda: {"status": "ready", "stream_id": "same-stream", "error": None}
+    runtime.start = lambda: None
+    runtime.close = lambda: None
+    with closing(store), TestClient(create_app(tmp_path, store=store, runtime=runtime),
+                                   base_url="http://127.0.0.1") as client:
+        def model():
+            return client.get("/api/a2ui/weaver").json()[0]["createSurface"]["dataModel"]
+
+        def observe(span, *, missing=None):
+            camera.frame = pose(span, missing=missing).model_copy(update={"available_monotonic_s": 10.})
+            runtime.tick()
+
+        assert "bodyPoseTarget" not in model()
+        observe(.5)
+        visible = model()
+        revision, target = visible["revision"], visible["bodyPoseTarget"]
+        assert action(client, "captureBodyPose", "capture_body_pose_open", revision,
+                      posture="closed", target=target).status_code == 422
+        assert action(client, "captureBodyPose", "capture_body_pose_closed", revision, posture="closed",
+                      target={**target, "person_id": "previous-person"}).status_code == 409
+        assert action(client, "captureBodyPose", "capture_body_pose_closed", revision,
+                      posture="closed", target=target).status_code == 200
+        assert model()["bodyVolume"]["closed_ratio"] == pytest.approx(.5)
+        assert model()["bodyVolume"]["open_ratio"] == 3
+        assert action(client, "captureBodyPose", "capture_body_pose_closed", revision,
+                      posture="closed", target=target).status_code == 409
+        observe(2.5, missing=9)
+        assert "bodyPoseTarget" not in model()
+        assert action(client, "captureBodyPose", "capture_body_pose_open", revision + 1,
+                      posture="open", target=target).status_code == 409
+        observe(2.5)
+        assert action(client, "captureBodyPose", "capture_body_pose_open", revision + 1,
+                      posture="open", target=model()["bodyPoseTarget"]).status_code == 200
+        assert model()["bodyVolume"]["open_ratio"] == pytest.approx(2.5)
+        assert model()["bodyVolume"]["enabled"] is False
