@@ -36,9 +36,20 @@ journey was tested with controlled status responses. The rollback is
 The Weaver preset library is qualified with a disposable Lab and the
 Holodeck renderer. Applying a versioned preset in Weaver appeared in
 the web Shaper surface. A named copy appeared in the native preset list
-without replacing the applied configuration. The receiving patch is
-prepared. The active Legion session was left in use, so the preset library
-is pending installation and live acceptance.
+without replacing the applied configuration.
+
+Legion installed the expanded Weaver preset library in patch
+`66287658f917`. The body returned ready with the same saved
+configuration and JACK profile. The native worktable received the
+update action through the actual gateway stream and rendered it in
+desktop and narrow Chromium views without sending writes. An isolated
+Legion trial updated a preset from the native control, downloaded the
+matching JSON in the workstation web projection and imported a new
+copy without applying it. An old update and an older file version both
+returned 409. Protected remote preset file transfer and a live preset
+write on the user's current state remain outside this verification.
+The preceding source is retained under
+`body-weaver-presets.rollback.previous` in the launcher state.
 
 The performance controls were exercised in the Holodeck renderer and
 native web projection against a disposable Weaver Lab. The intensity

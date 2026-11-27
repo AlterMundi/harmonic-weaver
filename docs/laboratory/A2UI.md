@@ -120,6 +120,14 @@ calibration is the default when a person is selected. The other native
 calibration policies remain explicit choices. `savePresetCopy` saves the
 committed settings and active calibration under a new name. It preserves
 the currently applied preset and rejects a name already in use.
+`replaceSavedPreset` updates the selected version from the committed
+mix and active calibration. It checks the active revision and source,
+person and calibration, as well as the target library version. It
+preserves the target ID, name and favorite status. The workstation's
+Weaver projection downloads the selected JSON edition and can import a
+JSON file of up to 256 KiB as a new saved preset. Import uses the existing
+schema, retains an explicit calibration and rejects duplicate names.
+It does not apply the imported settings.
 
 Weaver also sends the active preset's macros and the expression and
 transient mix controls. `applyMacro` passes an ID and a value from zero to
@@ -425,7 +433,7 @@ specialized capture and research workflows.
 
 | Surface | Where it opens | Remaining receiving work |
 | --- | --- | --- |
-| Weaver | Weaver table and Lab web projection | Finish the remaining preset file and operator workflows. Verify a live change across the room and web on the same active session. |
+| Weaver | Weaver table and Lab web projection apply, copy and update versioned presets. The workstation's web projection imports and exports preset files. | Verify a live change across the room and web on the same active session. Cover any remaining performance and protected file workflows. |
 | HarMoCAP | The native table and Lab web projection include named and indexed host cameras, prepared take review, download and verified copies to confirmed destinations. Local ingestion and paused source preview require an opted-in inbox. | Verify positive playback and download through the live protected relay with the receiving operator. Verify delivery to the selected Drive account and qualify optional cameras and recording. |
 | Shaper | Shaper table and Lab web projection | Verify that a change in the shared Lab is observed by Shaper and both projections on the receiving workstation. |
 | Rostro | Shared tuning in Weaver's table and web projection. Local A2UI controls run the camera and trial lifecycle in the participant's reader. | Qualify a live visit with camera hardware and a participant. Continue coverage of instrument settings and local forms. |
