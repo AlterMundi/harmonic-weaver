@@ -1283,3 +1283,64 @@ def test_face_tuning_is_shared_without_exposing_face_data(tmp_path):
         assert restored["fundamental_hz"] == 46.3 and restored["revision"] == 2
         assert restored["session_id"] != tuning["session_id"]
         assert client.post(endpoint, json=tuning).status_code == 409
+
+
+def test_algorithm_sections_cover_model_and_write_only_the_selected_controls(tmp_path):
+    from harmonic_weaver.lab.contracts import AlgorithmSettings
+    from harmonic_weaver.lab.controls import ALGORITHM_FIELDS
+
+    fields = [key for group in ALGORITHM_FIELDS.values() for key in group]
+    assert len(fields) == len(set(fields))
+    assert set(fields) == set(AlgorithmSettings.model_fields) - {"version"}
+
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        path = "/api/a2ui/weaver"
+        with client.websocket_connect(f"ws://127.0.0.1{path}/live") as viewer:
+            first = viewer.receive_json()[0]["createSurface"]
+            revision = first["dataModel"]["revision"]
+            assert first["dataModel"]["algorithm"]["id"] == ["baseline"]
+            original = client.get("/api/lab/controls").json()
+            model = {"id": ["relational"], "reference": ["fixed"], "fixed_x": 1.25, "fixed_y": -.75}
+            response = action(client, "setAlgorithmSection", "apply_algorithm_model", revision,
+                              section="model", values=model)
+            assert response.status_code == 200, response.text
+            assert viewer.receive_json()[0]["updateDataModel"]["value"]["algorithm"]["id"] == ["relational"]
+            observed = client.get("/api/lab/controls").json()
+            assert observed["algorithm"] == {
+                **original["algorithm"], "id": "relational", "reference": "fixed", "fixed_x": 1.25, "fixed_y": -.75,
+            }
+            assert observed["voices"] == original["voices"]
+            assert observed["fundamental_hz"] == original["fundamental_hz"]
+            assert observed["source_revision"] == original["source_revision"]
+            assert action(client, "setAlgorithmSection", "apply_algorithm_model", revision,
+                          section="model", values=model).status_code == 409
+
+            revision = observed["revision"]
+            for projection, component, values in (
+                ("harmocap", "apply_algorithm_model", model),
+                ("weaver", "apply_algorithm_filter", model),
+                ("weaver", "apply_algorithm_model", {**model, "tracking_filter_enabled": True}),
+                ("weaver", "apply_algorithm_model", {**model, "fixed_x": 11}),
+                ("weaver", "apply_algorithm_model", {**model, "id": []}),
+            ):
+                rejected = action(client, "setAlgorithmSection", component, revision,
+                                  projection=projection, section="model", values=values)
+                assert rejected.status_code == 422, rejected.text
+
+            joints = {f"joint_{i}": i in {0, 9, 10} for i in range(17)}
+            invalid = action(client, "setAlgorithmSection", "apply_algorithm_joints", revision, section="joints",
+                             values={key: key == "joint_0" for key in joints})
+            assert invalid.status_code == 422
+            result = action(client, "setAlgorithmSection", "apply_algorithm_joints", revision, section="joints", values=joints)
+            assert result.status_code == 200, result.text
+            assert client.get("/api/lab/controls").json()["algorithm"]["joints"] == [9, 10, 0]
+            current = data(result)
+            assert current["algorithm"]["joint_0"] is True
+            assert current["algorithm"]["joint_5"] is False
+
+            limits = {f"limit_{i}": value for i, value in enumerate(observed["algorithm"]["tracking_joint_accel_limits"])}
+            limits["limit_9"] = 192.75
+            result = action(client, "setAlgorithmSection", "apply_algorithm_acceleration", current["revision"],
+                            section="acceleration", values=limits)
+            assert result.status_code == 200, result.text
+            assert client.get("/api/lab/controls").json()["algorithm"]["tracking_joint_accel_limits"][9] == 192.75

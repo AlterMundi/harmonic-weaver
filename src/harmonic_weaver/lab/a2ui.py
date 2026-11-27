@@ -18,7 +18,7 @@ from .controls import (
     MovementResponseTuning, SetMovementResponse, SetZoneResponse, SetBodyVolume,
     CopyTakeExport, VerifyTakeCopy,
     ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl, MarkPerformance, MarkObservation,
-    CaptureBodyPose,
+    CaptureBodyPose, ALGORITHM_FIELDS, AlgorithmSection, SetAlgorithmSection,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
@@ -111,6 +111,13 @@ class BodyVolumeContext(Contract):
     closed_ratio: Number
     open_ratio: Number
     smoothing_s: Number
+
+
+class AlgorithmContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0, strict=True)
+    section: AlgorithmSection
+    values: dict[str, bool | int | Number | list[str]] = Field(max_length=17)
 
 
 class MacroContext(Contract):
@@ -270,13 +277,13 @@ class Action(Contract):
                   "startCapture", "stopCapture", "recoverTake", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
                   "selectPreparedTake", "saveTakeProfile", "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
                   "setPerformanceControl", "setPauseBehavior", "setMovementResponse", "setZoneResponse",
-                  "setBodyVolume", "captureBodyPose", "applyMacro", "markPerformance", "setShaperOutput"]
+                  "setBodyVolume", "setAlgorithmSection", "captureBodyPose", "applyMacro", "markPerformance", "setShaperOutput"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
     timestamp: AwareDatetime = Field(strict=False)
     context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext |
               PauseBehaviorContext | VoiceTimbreContext | MovementResponseContext | ZoneResponseContext | BodyVolumeContext |
-              MacroContext | MarkPerformanceContext | CaptureBodyPoseContext | ShaperOutputContext |
+              AlgorithmContext | MacroContext | MarkPerformanceContext | CaptureBodyPoseContext | ShaperOutputContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | RecoverTakeContext | PrepareTakeContext | CopyExportContext |
@@ -507,6 +514,119 @@ def movement_controls(controls, observation, pose_target):
         {"id": "movement_response_tabs", "component": "Tabs", "tabs": tabs},
         *components,
     ]
+
+
+ALGORITHM_TABS = {
+    "model": "Modelo y referencia", "prediction": "Predicción", "relation": "Relaciones",
+    "collective": "Dinámica colectiva", "events": "Eventos", "filter": "Filtro de seguimiento",
+    "bounded": "Filtro acotado", "one_euro": "One-Euro", "outliers": "Descarte de saltos",
+    "joints": "Articulaciones", "acceleration": "Límites por articulación",
+}
+ALGORITHM_CHOICES = {
+    "id": ("Interpretación del movimiento", {
+        "baseline": "Base", "local": "Local", "relational": "Relacional",
+        "angular": "Angular", "collective": "Colectivo",
+    }),
+    "reference": ("Referencia espacial", {
+        "camera": "Cámara", "pelvis": "Pelvis", "torso": "Torso", "fixed": "Punto fijo",
+    }),
+    "relation_reference": ("Referencia para las relaciones", {
+        "history": "Historial", "instantaneous": "Instante actual",
+    }),
+    "collective_support": ("Articulaciones requeridas", {"fixed": "Todas las elegidas", "observed": "Las observadas"}),
+    "tracking_smoother": ("Método del filtro", {
+        "bounded": "Suavizado acotado", "harmocap_one_euro": "One-Euro", "outlier_gate": "Descarte de saltos",
+    }),
+}
+ALGORITHM_LABELS = {
+    "fixed_x": "Punto fijo X", "fixed_y": "Punto fijo Y",
+    "smoothing_s": "Suavizado del modelo (s)", "derivative_window_s": "Ventana de derivada (s)",
+    "horizon_s": "Horizonte de predicción (s)", "max_gap_s": "Pausa máxima entre muestras (s)",
+    "noise_velocity": "Ruido de velocidad (T/s)", "history_s": "Historial relacional (s)",
+    "noise_delta": "Ruido de contribución (T/s)", "window_s": "Ventana colectiva (s)",
+    "components": "Componentes colectivos", "ridge": "Regularización",
+    "lag_s": "Retardo central (s)", "propagation_interval_s": "Intervalo de propagación (s)",
+    "event_threshold": "Umbral del evento", "refractory_s": "Pausa entre eventos (s)",
+    "event_duration_s": "Duración del candidato (s)", "tracking_filter_enabled": "Filtrar seguimiento",
+    "tracking_hip_swap_guard": "Corregir intercambio de caderas",
+    "tracking_median_frames": "Mediana causal (cuadros)", "tracking_smoothing_s": "Suavizado (s)",
+    "tracking_one_euro_hip_swap_guard": "Corregir intercambio de caderas",
+    "tracking_one_euro_mincutoff": "Corte mínimo (Hz)", "tracking_one_euro_beta": "Respuesta a la velocidad (β)",
+    "tracking_one_euro_dcutoff": "Corte de derivada (Hz)", "tracking_outlier_tolerance": "Tolerancia de posición (T)",
+    "tracking_outlier_recovery_frames": "Cuadros para recuperar la trayectoria",
+}
+JOINT_LABELS = (
+    "Nariz", "Ojo izquierdo", "Ojo derecho", "Oreja izquierda", "Oreja derecha",
+    "Hombro izquierdo", "Hombro derecho", "Codo izquierdo", "Codo derecho", "Muñeca izquierda", "Muñeca derecha",
+    "Cadera izquierda", "Cadera derecha", "Rodilla izquierda", "Rodilla derecha", "Tobillo izquierdo", "Tobillo derecho",
+)
+
+
+def algorithm_controls(algorithm):
+    data, nodes, tabs = {}, [], []
+    for section, fields in ALGORITHM_FIELDS.items():
+        group = f"algorithm_{section}"
+        apply = f"apply_{group}"
+        tab = ALGORITHM_TABS[section]
+        tabs.append({"title": tab, "child": group})
+        children = []
+        nodes.append({"id": group, "component": "Column", "children": children})
+        bindings = {}
+        editors = []
+        for field in fields:
+            current = algorithm[field]
+            if field == "joints":
+                editors.extend((f"joint_{i}", label, i in current) for i, label in enumerate(JOINT_LABELS))
+            elif field == "tracking_joint_accel_limits":
+                editors.extend((f"limit_{i}", f"{label} (T/s²)", current[i]) for i, label in enumerate(JOINT_LABELS))
+            elif field in ALGORITHM_CHOICES:
+                editors.append((field, ALGORITHM_CHOICES[field][0], [current]))
+            else:
+                editors.append((field, ALGORITHM_LABELS[field], current))
+        for key, label, value in editors:
+            control_id = f"algorithm_field_{key}"
+            data[key] = value
+            bindings[key] = path(f"algorithm/{key}")
+            control = {"id": control_id, "label": label, "value": bindings[key]}
+            if key in ALGORITHM_CHOICES:
+                options = [{"value": name, "label": text} for name, text in ALGORITHM_CHOICES[key][1].items()]
+                control.update(component="ChoicePicker", variant="mutuallyExclusive", options=options)
+            elif isinstance(value, bool):
+                control.update(component="CheckBox")
+            else:
+                control.update(component="TextField", variant="number")
+            children.append(control_id)
+            nodes.append(control)
+        children.append(apply)
+        nodes.extend(button(apply, f"Aplicar · {tab}", "setAlgorithmSection", section=section, values=bindings))
+    return data, [
+        {"id": "algorithm_title", "component": "Text", "text": "Modelo de movimiento"},
+        {"id": "algorithm_tabs", "component": "Tabs", "tabs": tabs},
+        *nodes,
+    ]
+
+
+def algorithm_command(context, target):
+    section, values = context.section, context.values.copy()
+    if section in {"joints", "acceleration"}:
+        prefix = "joint" if section == "joints" else "limit"
+        keys = [f"{prefix}_{i}" for i in range(len(JOINT_LABELS))]
+        if values.keys() != set(keys):
+            raise ValueError("Faltan ajustes de articulaciones.")
+        settings = [values[key] for key in keys]
+        if section == "joints":
+            if not all(isinstance(value, bool) for value in settings) or sum(settings) < 2:
+                raise ValueError("Elegí al menos dos articulaciones.")
+            values = {"joints": [i for i, selected in enumerate(settings) if selected]}
+        else:
+            values = {"tracking_joint_accel_limits": settings}
+    else:
+        for key in values.keys() & ALGORITHM_CHOICES.keys():
+            option = values[key]
+            if not isinstance(option, list) or len(option) != 1:
+                raise ValueError(f"Elegí una opción para {ALGORITHM_CHOICES[key][0].lower()}.")
+            values[key] = option[0]
+    return SetAlgorithmSection(**target, revision=context.revision, section=section, values=values)
 
 
 def video_control(video):
@@ -1188,6 +1308,9 @@ def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), 
     data.update(motion)
     components[0]["children"].extend(["movement_response_title", "movement_response_tabs"])
     components.extend(motion_section)
+    data["algorithm"], models = algorithm_controls(controls["algorithm"])
+    components[0]["children"].extend(["algorithm_title", "algorithm_tabs"])
+    components.extend(models)
     preset_data, library = preset_controls(controls, presets)
     data.update(preset_data)
     components[0]["children"].append("preset_library")
@@ -1264,6 +1387,8 @@ def domain_command(action: Action):
         return SetPerformanceControl(**target, revision=context.revision, control=context.control, value=context.value)
     if isinstance(context, PauseBehaviorContext) and pair == ("setPauseBehavior", "apply_pause_behavior"):
         return SetPauseBehavior(**target, revision=context.revision, behavior=context.behavior[0])
+    if isinstance(context, AlgorithmContext) and pair == ("setAlgorithmSection", f"apply_algorithm_{context.section}"):
+        return algorithm_command(context, target)
     if isinstance(context, MovementResponseContext) and pair == ("setMovementResponse", "apply_movement_response"):
         return SetMovementResponse(**target, revision=context.revision, settings=context.settings)
     if isinstance(context, ZoneResponseContext) and pair == ("setZoneResponse", f"apply_movement_zone_{context.zone}"):

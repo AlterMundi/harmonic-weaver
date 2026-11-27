@@ -6,7 +6,7 @@ import math
 from pydantic import Field, model_validator
 
 from ..drivers.spatializer import NATURE_PATH, SPATIALIZER_CONTROLS, mix_revision, nature_revision
-from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, BodyVolumeSettings, Contract, Identifier, Number, Preset, ZoneSettings
+from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, AlgorithmSettings, BodyVolumeSettings, Contract, Identifier, Number, Preset, ZoneSettings
 from .recording_storage import CopyBusy, SaveRequest
 from .store import RevisionConflict, SessionStore
 
@@ -102,6 +102,36 @@ class SetZoneResponse(RevisionTarget):
 class SetBodyVolume(RevisionTarget):
     action: Literal["setBodyVolume"] = "setBodyVolume"
     settings: BodyVolumeSettings
+
+
+AlgorithmSection = Literal["model", "prediction", "relation", "collective", "events", "filter",
+                           "bounded", "one_euro", "outliers", "joints", "acceleration"]
+ALGORITHM_FIELDS: dict[AlgorithmSection, tuple[str, ...]] = {
+    "model": ("id", "reference", "fixed_x", "fixed_y"),
+    "prediction": ("smoothing_s", "derivative_window_s", "horizon_s", "max_gap_s", "noise_velocity"),
+    "relation": ("relation_reference", "history_s", "noise_delta"),
+    "collective": ("collective_support", "window_s", "components", "ridge", "lag_s", "propagation_interval_s"),
+    "events": ("event_threshold", "refractory_s", "event_duration_s"),
+    "filter": ("tracking_filter_enabled", "tracking_smoother"),
+    "bounded": ("tracking_hip_swap_guard", "tracking_median_frames", "tracking_smoothing_s"),
+    "one_euro": ("tracking_one_euro_hip_swap_guard", "tracking_one_euro_mincutoff",
+                 "tracking_one_euro_beta", "tracking_one_euro_dcutoff"),
+    "outliers": ("tracking_outlier_tolerance", "tracking_outlier_recovery_frames"),
+    "joints": ("joints",),
+    "acceleration": ("tracking_joint_accel_limits",),
+}
+
+
+class SetAlgorithmSection(RevisionTarget):
+    action: Literal["setAlgorithmSection"] = "setAlgorithmSection"
+    section: AlgorithmSection
+    values: dict[str, str | bool | int | Number | list[int] | list[Number]] = Field(max_length=6)
+
+    @model_validator(mode="after")
+    def matching_fields(self):
+        if self.values.keys() != set(ALGORITHM_FIELDS[self.section]):
+            raise ValueError("Los ajustes no corresponden a esta sección del modelo.")
+        return self
 
 
 class ApplyMacro(RevisionTarget):
@@ -314,7 +344,7 @@ class CaptureBodyPose(RevisionTarget):
     target: MarkObservation
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetVoiceTimbre | SetOutputGain | SetShaperOutput | SetPerformanceControl |
-                    SetPauseBehavior | SetMovementResponse | SetZoneResponse | SetBodyVolume | ApplyMacro | History |
+                    SetPauseBehavior | SetMovementResponse | SetZoneResponse | SetBodyVolume | SetAlgorithmSection | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
                     StartCapture | StopCapture | RecoverTake | PrepareTakePreview | CancelTakeExport | SelectPreparedTake | SaveTakeProfile |
@@ -358,6 +388,7 @@ def controls_state(state):
             "expression", "transient_mix", "fundamental_hz",
             "expression_window_s", "transient_decay_s", "release_ms", "pause_behavior",
         )},
+        "algorithm": preset["algorithm"],
         "response": preset["response"],
         "body_volume": preset["body_volume"],
         "macros": [{key: macro[key] for key in ("id", "label", "value")} for macro in preset["macros"]],
@@ -535,6 +566,15 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         document[command.control] = command.value
     elif isinstance(command, SetPauseBehavior):
         document["pause_behavior"] = command.behavior
+    elif isinstance(command, SetAlgorithmSection):
+        changed = AlgorithmSettings.model_validate(document["algorithm"] | command.values)
+        if command.section == "joints":
+            selected = changed.joints
+            current = preset.algorithm.joints
+            changed.joints = [joint for joint in current if joint in selected] + [
+                joint for joint in selected if joint not in current
+            ]
+        document["algorithm"] = changed.model_dump()
     elif isinstance(command, SetMovementResponse):
         document["response"].update(command.settings.model_dump())
     elif isinstance(command, SetZoneResponse):

@@ -180,6 +180,25 @@ observed both values. Regression checks covered missing joints, a wrong
 person, a stale revision and unchanged activation. The candidate remains
 pending installation and physical tracking acceptance on Legion.
 
+## Weaver motion model
+
+**Modelo de movimiento** exposes the existing model and spatial reference,
+prediction, relationships, collective dynamics and event settings. Its
+tracking controls select the filter and configure bounded smoothing,
+One-Euro or outlier rejection, along with the selected joints and their
+acceleration limits. Each section writes only its own settings to the
+active preset and requires its current revision. Model edits leave tuning,
+voices, the source and activation under their existing controls.
+
+The local Three.js worktable changed the model and fixed reference through
+the existing gateway and workstation agent. A separate web projection
+observed the result and changed the tracking filter back through the same
+Lab state. The three-dimensional worktable received the new filter selection.
+The 32-voice Unicode regression streamed a 172,711-byte projection through
+the fixed agent. The Lab suite passed 36 tests. These checks used no physical
+devices. Legion SSH reported no network route, so installation and use with
+live tracking still require the receiving workstation.
+
 ## HarMoCAP capture and export profiles
 
 The qualified HarMoCAP source projects the existing capture-profile library
