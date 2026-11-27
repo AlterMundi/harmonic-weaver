@@ -295,7 +295,16 @@ or missing filter width leaves that band at its current engine width.
 Save writes a new compatible JSON file from the confirmed engine mix.
 Existing files and their sensor mappings are preserved. This tab
 operates on the spatial mix. Local sensor mapping stays in the existing
-local interface. The updated receiver candidate requires the same
+local interface. The corrected preset authority was installed in
+Legion's checkout with exact patch digest `5c014d90e7ab`. The stopped
+Spatializer will use it on its next normal start. The running body
+process retained its owner. The isolated Legion qualification used
+the actual 68-control SuperCollider engine on dummy JACK, including
+solo, bundled apply and restore, confirmed WAV load and stop, and
+a stale preset refusal. Its preimages are under
+`spatializer-mix.rollback.previous`.
+
+The updated receiver candidate requires the same
 confirmed core controls in health and the surface. When an existing
 projection temporarily loses its OSC engine, a retry waits briefly for
 that adapter to recover and reuses it. A failure leaves the legacy
