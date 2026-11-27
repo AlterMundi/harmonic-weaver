@@ -7,7 +7,7 @@ import contextlib
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
@@ -34,11 +34,14 @@ COMMANDS = {
     "panic.clear",
 }
 STATIC_DIR = Path(__file__).with_name("static")
+RuntimeMode = Literal["preparation", "performance"]
 
 
 class StageServer:
-    def __init__(self, engine: WeaverEngine, *, queue_size: int = 256) -> None:
+    def __init__(self, engine: WeaverEngine, *, queue_size: int = 256,
+                 runtime_mode: RuntimeMode = "preparation") -> None:
         self.engine = engine
+        self.runtime_mode = runtime_mode
         self.server_stream_id = secrets.token_hex(8)
         self.queue_size = queue_size
         if engine.report_writer is not None:
@@ -287,13 +290,16 @@ def create_app(
     *,
     queue_size: int = 256,
     scene_params: SceneParamsStore | None = None,
+    runtime_mode: RuntimeMode = "preparation",
 ) -> FastAPI:
     owned_engine = engine is None
+    if owned_engine and runtime_mode == "performance":
+        raise ValueError("Performance Stage requires the running instrument engine")
     selected_engine = engine or WeaverEngine()
     params = scene_params or SceneParamsStore()
     # Rewrite capability traffic so static scene routes cannot fight knobs.
     install_knob_transport(selected_engine, params)
-    stage_server = StageServer(selected_engine, queue_size=queue_size)
+    stage_server = StageServer(selected_engine, queue_size=queue_size, runtime_mode=runtime_mode)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -339,6 +345,7 @@ def create_app(
             "status": "ok",
             "contract_id": STAGE_CONTRACT_ID,
             "server_stream_id": stage_server.server_stream_id,
+            "runtime_mode": stage_server.runtime_mode,
             "stage_revision": selected_engine.stage_revision,
             "panic_active": selected_engine.panic_active,
         }

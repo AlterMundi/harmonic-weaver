@@ -84,12 +84,17 @@ def stage_view(stage, state, revision):
     scenes, routes = state["scenes"], state["routes"]
     scene = next((item for item in scenes if item["scene_id"] == active), None)
     confirmed = {"sessionId": stage.server_stream_id, "revision": revision,
+                 "runtimeMode": stage.runtime_mode,
                  "activeScene": scene["name"] if scene else "Sin escena activa",
                  "status": "Salidas en pausa de seguridad" if state["stage"]["panic"]["active"] else "Ruteo disponible"}
     data = {"confirmed": confirmed, "draft": {"sceneName": ""}}
-    children = ["active_scene", "status"]
+    children = ["stage_mode", "active_scene", "status"]
     components = [
         {"id": "root", "component": "Column", "children": children},
+        {"id": "stage_mode", "component": "Text", "text": (
+            "Ruteos de la sesión en vivo" if stage.runtime_mode == "performance"
+            else "Preparación de ruteos · sin conexión a instrumentos físicos"
+        )},
         {"id": "active_scene", "component": "Text", "text": path("confirmed/activeScene")},
         {"id": "status", "component": "Text", "text": path("confirmed/status")},
     ]

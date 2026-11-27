@@ -929,7 +929,7 @@ def main(argv: list[str] | None = None) -> int:
         import uvicorn
 
         uvicorn.run(
-            create_app(engine),
+            create_app(engine, runtime_mode="performance"),
             host=args.host,
             port=args.port,
             log_level=args.log_level,

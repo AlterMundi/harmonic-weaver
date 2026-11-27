@@ -20,6 +20,28 @@ def client_message(message_type: str, request_id: str, payload: dict) -> dict:
         "payload": payload,
     }
 
+
+@pytest.mark.parametrize(("mode", "label"), [
+    ("preparation", "Preparación de ruteos · sin conexión a instrumentos físicos"),
+    ("performance", "Ruteos de la sesión en vivo"),
+])
+def test_router_projection_identifies_the_stage_mode(mode, label):
+    engine = ready_engine()[0] if mode == "performance" else None
+    with TestClient(create_app(engine, runtime_mode=mode), base_url="http://127.0.0.1") as client:
+        health = client.get("/health").json()
+        projection = client.get("/api/a2ui/router").json()[0]["createSurface"]
+        state = projection["dataModel"]["confirmed"]
+        assert health["runtime_mode"] == state["runtimeMode"] == mode
+        assert health["server_stream_id"] == state["sessionId"]
+        assert next(component["text"] for component in projection["components"]
+                    if component["id"] == "stage_mode") == label
+
+
+def test_empty_stage_cannot_announce_a_performance():
+    with pytest.raises(ValueError, match="running instrument engine"):
+        create_app(runtime_mode="performance")
+
+
 def test_router_projection_changes_the_authoritative_stage_and_rejects_stale_write():
     engine, *_ = ready_engine()
     engine.upsert_scene(scene(routes=[route("test-route", voice=0)]), engine.stage_revision)

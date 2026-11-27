@@ -259,6 +259,19 @@ headless router on port 8767. The receiving update restores its finite
 launcher and single bounded log from `e04b627`. The router is independent
 of the body session and can run without a camera, output device or guitar.
 It remains unselected until enabled in the receiver's ordinary settings.
+This receiver is for preparation. The [room architecture](ARCHITECTURE.md)
+defines how the panel will select a connected performance Stage and keep that
+same identity across views and actions.
+
+The installed Stage now reports `runtime_mode` in health and `runtimeMode`
+in its A2UI state. The independent launcher reports preparation. The live
+stack marks its own connected engine as performance after adapter bring-up.
+A disposable Stage in Legion's installed environment reported preparation
+with the same identity in health and both projection streams, confirmed an
+authoring action through the native socket, and exited. The performance
+path passed software tests with an injected engine. Live selection by the
+panel and physical instrument qualification remain pending. The receiving
+rollback is the reverse of `stage-context.patch` in the router record.
 
 The `router` A2UI surface talks to the same Stage factory as the native
 patchbay. It reads the active scene, paused-output status, named scenes

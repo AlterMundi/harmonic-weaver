@@ -293,6 +293,9 @@ come from the baseline definition.
 
 ## Full Lab migration
 
+The [Harmonic Lab architecture](integrations/ARCHITECTURE.md) defines the room
+experience, domain owners, and receiving acceptance for the full migration.
+
 The development branch established shared Weaver and Spatializer flows and the
 Rostro tuning contract. It did not replace the instruments' operational views.
 Keep the current operator surfaces available during receiving qualification.
