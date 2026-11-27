@@ -204,6 +204,13 @@ the device-local service. The separate `guitar-local` surface is outside
 the gateway allowlist. A receiver with the previous release keeps its ordinary
 controller link.
 
+Holodeck `5c5e67bd3276` binds the Guitar projection's Mecanismo, Arranque
+and Soporte tabs to the corresponding parts of the selected Home model
+edition. The paired room opens the model through the existing Home
+review reader. In the Chromium fixture, all three tabs highlighted their
+parts while the installed controller reported the observed USB state.
+Changing tabs is local presentation and sends no control request.
+
 Legion accepted the updated Guitar controller and restricted agent on
 2026-11-27. The configured Home caller exercised its actual forced SSH
 credential against the fixed agent and received installed readiness, the
