@@ -116,7 +116,7 @@ patch for presets and performance passed an apply check against the
 current Legion checkout. The installed audio engine was still running;
 no receiver files were changed.
 
-## HarMoCAP export profiles
+## HarMoCAP capture and export profiles
 
 The qualified HarMoCAP source projects the existing capture-profile library
 into **Perfil de exportación** when there is a take that can be prepared.
@@ -134,6 +134,22 @@ actual dimensions and frame rate. The regression suite covered stale
 editions, default compatibility and exact reuse. The source is qualified
 against a disposable synthetic take. Legion SSH returned no route and this
 increment is pending installation on the receiving workstation.
+
+The same library supplies **Duración o perfil de grabación** when a
+supported source is ready. A profile supplies the duration, journal sampling
+and buffer limits. The explicit camera checkbox controls whether the current
+recording includes images, regardless of the saved profile preference. It is
+off by default and the existing capture owner rejects camera recording on a
+file source. The active recording shows its confirmed limit and image choice.
+
+In a separate disposable Chromium run, the Three.js table selected the
+52.5-second profile, started and stopped through the local gateway, and the
+web projection showed the same recording and completion. The capture owner
+received 12 Hz timeline sampling and a 32-block audio queue. The stored
+camera preference did not enable image capture. The broader capture, export,
+profile and A2UI suite passed 69 tests, including Shaper's PCM contract with
+synthetic input. Installation of the two profile changes remains pending on
+Legion's established route.
 
 ## Existing services, one receiving writer
 

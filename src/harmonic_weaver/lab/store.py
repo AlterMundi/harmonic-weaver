@@ -342,12 +342,14 @@ class SessionStore:
     def capture_profile_choices(self):
         with self._lock:
             rows = self._db.execute(
-                """SELECT id, json_extract(payload, '$.name') AS name, payload
+                """SELECT id, json_extract(payload, '$.name') AS name, payload,
+                          json_extract(payload, '$.capture.max_seconds') AS duration
                    FROM settings WHERE id LIKE 'capture_profile:%'
                    ORDER BY name COLLATE NOCASE, id LIMIT 64"""
             ).fetchall()
-        return [{"label": name, "value": f"{key.removeprefix('capture_profile:')}:{sha256(payload.encode()).hexdigest()}"}
-                for key, name, payload in rows]
+        return [{"label": name, "value": f"{key.removeprefix('capture_profile:')}:{sha256(payload.encode()).hexdigest()}",
+                 "duration": duration if duration is not None else 120}
+                for key, name, payload, duration in rows]
 
     def save_capture_profile(self, profile):
         from .capture_profiles import CaptureProfile

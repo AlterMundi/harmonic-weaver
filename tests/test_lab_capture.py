@@ -150,10 +150,43 @@ def test_a2ui_capture_uses_the_native_owner_and_rejects_stale_actions(tmp_path):
             assert inventory["current"]["settings"]["max_seconds"] == 30
             assert inventory["current"]["settings"]["record_camera"] is False
             assert driver.stops == ["synthetic-audio"]
+
+            profile = {"id": "ensayo", "name": "Ensayo", "capture": {
+                "max_seconds": 45.5, "timeline_hz": 12, "queue_blocks": 32, "record_camera": True,
+            }}
+            assert client.post("/api/capture-profiles", json=profile).status_code == 200
+
+            def recording_choice():
+                surface = client.get("/api/a2ui/harmocap").json()[0]["createSurface"]
+                picker = next(c for c in surface["components"] if c["id"] == "capture_duration")
+                return next(option for option in picker["options"] if option["value"].startswith("ensayo:"))
+
+            first_edition = recording_choice()
+            assert first_edition["label"] == "Ensayo · 45.5 s"
+            profile["capture"]["max_seconds"] = 52.5
+            assert client.post("/api/capture-profiles", json=profile).status_code == 200
+            selected = {**request, "previousCaptureId": ident, "duration": [first_edition["value"]]}
+            assert action("startCapture", "start_capture", **selected).status_code == 409
+            assert len(list((tmp_path / "captures").iterdir())) == 1
+            selected["duration"] = [recording_choice()["value"]]
+            assert action("startCapture", "start_capture", **{**selected, "recordCamera": True}).status_code == 409
+            assert len(list((tmp_path / "captures").iterdir())) == 1
+            assert action("startCapture", "start_capture", **selected).status_code == 200
+            wait_for("Grabación en curso", "weaver")
+            ident = projected()["captureId"]
+            settings = client.get("/api/captures").json()["current"]["settings"]
+            assert settings["max_seconds"] == 52.5
+            assert settings["timeline_hz"] == 12
+            assert settings["queue_blocks"] == 32
+            assert settings["record_camera"] is False
+            assert action("stopCapture", "stop_capture", captureId=ident).status_code == 200
+            wait_for("Grabación guardada en el equipo", "weaver")
+            assert driver.stops == ["synthetic-audio", "synthetic-audio"]
+
             driver.wrong_owner = True
             assert action("startCapture", "start_capture", **{**request, "previousCaptureId": ident}).status_code == 200
             wait_for("No se pudo guardar la grabación completa. Revisá la toma en el laboratorio corporal.", "weaver")
-            assert driver.stops == ["synthetic-audio"]
+            assert driver.stops == ["synthetic-audio", "synthetic-audio"]
 
 
 def test_restart_marks_unconfirmed_close_interrupted(tmp_path):

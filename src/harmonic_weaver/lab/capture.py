@@ -256,6 +256,7 @@ class CaptureSession:
                     or (status in {"complete", "failed"} and self.thread and self.thread.is_alive())):
                 status = "stopping"
             return {"id": job["id"], "status": status, "record_camera": job["settings"]["record_camera"],
+                    "max_seconds": job["settings"]["max_seconds"],
                     "availability": availability}
 
     def recover(self, ident):

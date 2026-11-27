@@ -168,7 +168,7 @@ class CalibrateCameraContext(CameraTrackingContext):
 
 class StartCaptureContext(SourceContext):
     previousCaptureId: str = Field(max_length=32)
-    duration: list[Literal["30", "60", "120", "300"]] = Field(min_length=1, max_length=1)
+    duration: list[Literal["30", "60", "120", "300"] | CaptureProfileEdition] = Field(min_length=1, max_length=1)
     recordCamera: bool
 
 
@@ -472,19 +472,30 @@ def capture_controls(capture):
         {"id": "recording_status", "component": "Text", "text": path("captureStatus")},
     ]
     if capture["status"] in {"starting", "recording"}:
+        if capture.get("max_seconds") is not None:
+            children.append("recording_limit")
+            video = "Con imagen de cámara" if capture["record_camera"] else "Sin imagen de cámara"
+            section.append({"id": "recording_limit", "component": "Text",
+                            "text": f"Límite · {capture['max_seconds']:g} s · {video}"})
         children.append("stop_capture")
         section.extend(button("stop_capture", "Detener grabación", "stopCapture", revision=False,
                               sessionId=path("sessionId"), captureId=path("captureId")))
     elif capture["status"] != "stopping" and capture["availability"] in {"camera", "video"}:
         camera_available = capture["availability"] == "camera"
+        profiles = capture.get("profiles", ())
         data["captureDuration"] = ["120"]
         children.extend(["capture_destination", "capture_duration"])
         section.extend([{"id": "capture_destination", "component": "Text",
                          "text": "El sonido y los datos de la toma se guardan en el equipo del laboratorio."},
-                        {"id": "capture_duration", "component": "ChoicePicker", "label": "Duración máxima de la toma",
+                        {"id": "capture_duration", "component": "ChoicePicker",
+                        "label": "Duración o perfil de grabación" if profiles else "Duración máxima de la toma",
                         "variant": "mutuallyExclusive", "value": path("captureDuration"),
-                        "options": [{"label": label, "value": value} for label, value in
-                                    (("30 segundos", "30"), ("1 minuto", "60"), ("2 minutos", "120"), ("5 minutos", "300"))]}])
+                        "options": [
+                            *[{"label": label, "value": value} for label, value in
+                              (("30 segundos", "30"), ("1 minuto", "60"), ("2 minutos", "120"), ("5 minutos", "300"))],
+                            *[{"label": f"{profile['label']} · {profile['duration']:g} s",
+                               "value": profile["value"]} for profile in profiles],
+                        ]}])
         if camera_available:
             data["captureImages"] = False
             children.append("capture_images")
@@ -559,7 +570,8 @@ def take_controls(takes, export, recording, profiles=()):
             children.append("export_profile")
             section.append({"id": "export_profile", "component": "ChoicePicker", "label": "Perfil de exportación",
                             "variant": "mutuallyExclusive", "value": path("exportProfile"),
-                            "options": [{"value": "default", "label": "Estándar · 720p · 30 fps"}, *profiles]})
+                            "options": [{"value": "default", "label": "Estándar · 720p · 30 fps"},
+                                        *[{"value": profile["value"], "label": profile["label"]} for profile in profiles]]})
         children.append("prepare_preview")
         section.extend(button("prepare_preview", "Preparar MP4", "prepareTakePreview", revision=False,
                               sessionId=path("sessionId"), selectedTake=path("selectedTake"),
@@ -683,7 +695,7 @@ def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbo
         if "takes" in capture:
             take_data, section = take_controls(capture["takes"], capture["export"],
                                                 capture["status"] in {"starting", "recording", "stopping"},
-                                                capture.get("export_profiles", ()))
+                                                capture.get("profiles", ()))
             data.update(take_data)
             components.extend(section)
             children.append("takes")
@@ -1035,8 +1047,10 @@ def domain_command(action: Action):
         if pair == ("openSavedVideo", "open_saved_video") and isinstance(context, SavedVideoContext):
             return OpenSavedVideo(**target, media_id=context.media[0])
         if pair == ("startCapture", "start_capture") and isinstance(context, StartCaptureContext):
+            limit = context.duration[0]
+            selection = {"max_seconds": int(limit)} if limit.isdecimal() else {"profile_edition": limit}
             return StartCapture(**target, previous_capture_id=context.previousCaptureId or None,
-                                max_seconds=int(context.duration[0]), record_camera=context.recordCamera)
+                                record_camera=context.recordCamera, **selection)
         if isinstance(context, CameraTrackingContext):
             target["stream_id"] = context.streamId
             if pair == ("selectCameraPerson", "apply_live_person") and isinstance(context, SelectCameraContext):
@@ -1376,14 +1390,17 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                     camera = host_camera.projection(source)
             if capture is not None and surface_id in {"weaver", "harmocap"}:
                 recording = capture.projection(state)
-                if exports is not None and surface_id == "harmocap":
-                    recording["takes"] = capture.recent_takes()
-                    recording["export"] = exports.projection(take["id"] for take in recording["takes"])
-                    if any(take["can_export"] for take in recording["takes"]):
-                        recording["export_profiles"] = store.capture_profile_choices()
-                    recording["prepared_media"] = exports.prepared_media(recording["export"]["id"]) if recording["export"]["id"] else None
-                    if recording_storage is not None and recording["export"]["status"] in {"complete", "mkv_ready"}:
-                        recording["copies"] = recording_storage.projection(recording["export"]["id"])
+                if surface_id == "harmocap":
+                    if exports is not None:
+                        recording["takes"] = capture.recent_takes()
+                        recording["export"] = exports.projection(take["id"] for take in recording["takes"])
+                        recording["prepared_media"] = exports.prepared_media(recording["export"]["id"]) if recording["export"]["id"] else None
+                        if recording_storage is not None and recording["export"]["status"] in {"complete", "mkv_ready"}:
+                            recording["copies"] = recording_storage.projection(recording["export"]["id"])
+                    if recording["availability"] in {"camera", "video"} or any(
+                        take["can_export"] for take in recording.get("takes", ())
+                    ):
+                        recording["profiles"] = store.capture_profile_choices()
             presets = store.preset_choices() if surface_id == "weaver" else ()
             data, components = surface(state, surface_id, tracked_sources=choices, saved_videos=saved,
                                       camera=camera, capture=recording, presets=presets, inbox=inbox, video_preview=video_preview)

@@ -3,7 +3,7 @@ from contextlib import nullcontext
 from typing import Annotated, Literal
 import math
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from ..drivers.spatializer import NATURE_PATH, SPATIALIZER_CONTROLS, mix_revision, nature_revision
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Identifier, Number, Preset
@@ -177,19 +177,26 @@ class CalibrateCameraPerson(CameraPersonTarget):
     previous_calibration_id: str | None = Field(max_length=128)
 
 
+CaptureProfileEdition = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,79}:[a-f0-9]{64}$")]
+
+
 class StartCapture(SourceTarget):
     action: Literal["startCapture"] = "startCapture"
     previous_capture_id: str | None = Field(pattern=r"^[a-f0-9]{32}$")
-    max_seconds: Literal[30, 60, 120, 300]
+    max_seconds: Literal[30, 60, 120, 300] | None = None
+    profile_edition: CaptureProfileEdition | None = None
     record_camera: bool
+
+    @model_validator(mode="after")
+    def one_limit(self):
+        if (self.max_seconds is None) == (self.profile_edition is None):
+            raise ValueError("Elegí una duración o un perfil de grabación.")
+        return self
 
 
 class StopCapture(SessionTarget):
     action: Literal["stopCapture"] = "stopCapture"
     capture_id: str = Field(pattern=r"^[a-f0-9]{32}$")
-
-
-CaptureProfileEdition = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,79}:[a-f0-9]{64}$")]
 
 
 class PrepareTakePreview(SessionTarget):
@@ -347,7 +354,13 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         if capture is None:
             raise ValueError("La grabación del laboratorio no está disponible.")
         if isinstance(command, StartCapture):
-            return capture.start({"max_seconds": command.max_seconds, "record_camera": command.record_camera},
+            settings = {"max_seconds": command.max_seconds}
+            if command.profile_edition is not None:
+                profile_id, version = command.profile_edition.split(":", 1)
+                settings = store.load_capture_profile(profile_id, expected_version=version).capture.model_dump()
+            # A saved device preference never opts the current visitor into camera capture.
+            settings["record_camera"] = command.record_camera
+            return capture.start(settings,
                                  source_revision=command.source_revision, expected_capture_id=command.previous_capture_id)
         return capture.stop(expected_capture_id=command.capture_id)
     if isinstance(command, (StartHostCamera, StartIndexedCamera, StopHostCamera)):
