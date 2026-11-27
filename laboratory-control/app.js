@@ -4,7 +4,7 @@ const labels={guitar:'Guitarra',audio:'Spatializer',body:'Weaver · HarMoCAP · 
 const params=new URLSearchParams(location.search);
 const requestedService=params.get('service');
 const stationService=Object.hasOwn(labels,requestedService)?requestedService:null;
-const surfaceByService={body:'weaver',audio:'spatializer'};
+const surfaceByService={body:'weaver',audio:'spatializer',guitar:'guitar'};
 const projectedSurface=params.get('projection')===surfaceByService[stationService]?params.get('projection'):null;
 const inProgress=job=>['queued','starting'].includes(job?.phase);
 const projectionSelected=h=>projectedSurface&&h?.projectionSurfaces?.includes(projectedSurface);
@@ -82,7 +82,8 @@ async function refresh(){
    const h=selected(),s=h?.services.find(entry=>entry.id===stationService);
    if(!h)notice(data.hosts.length?'Elegí el equipo donde querés usar este instrumento.':'Esta mesa todavía no tiene un equipo configurado.');
    showStationState(h,s);
-   if(projectedSurface&&parent!==window&&h?.online&&readyForStation(h,s)&&projectionSelected(h)){
+   if(projectedSurface&&parent!==window&&h?.online&&readyForStation(h,s)&&projectionSelected(h)&&
+      (projectedSurface!=='guitar'||s.projectionReady===true)){
     parent.postMessage({type:'harmonic-lab-ready',surface:projectedSurface,host:h.id,csrf},location.origin);
    }
    if(!stationOpened&&h){

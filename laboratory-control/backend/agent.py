@@ -15,12 +15,12 @@ HOME=Path.home()
 STATE=HOME/'.local/state/harmonic-lab/web-control'
 LAUNCHER=HOME/'Projects/harmonic-weaver/scripts/open-harmonic-lab.py'
 SERVICES={'guitar':(18879,'Guitarra'),'audio':(5050,'Spatializer'),'body':(8765,'Weaver · HarMoCAP · Shaper')}
-PROJECTION_SURFACES = frozenset({'weaver', 'rostro', 'spatializer'})
+PROJECTION_SURFACES = frozenset({'weaver', 'rostro', 'spatializer', 'guitar'})
 PROJECTION_LIMIT = 120 * 1024
 
 
 def projection_connection(surface, timeout):
-    port = 5051 if surface == 'spatializer' else SERVICES['body'][0]
+    port = {'spatializer': 5051, 'guitar': SERVICES['guitar'][0]}.get(surface, SERVICES['body'][0])
     return HTTPConnection('127.0.0.1', port, timeout=timeout)
 
 
@@ -56,6 +56,8 @@ def project(request):
     fields = {'op', 'service', 'envelope'} if write else {'op', 'service'}
     if set(request) != fields or not isinstance(surface, str) or surface not in PROJECTION_SURFACES:
         raise ValueError('Superficie del laboratorio no admitida')
+    if write and surface == 'guitar':
+        return {'status': 403, 'payload': {'message': 'Usá el controlador local para operar la guitarra.'}}
     path = f'/api/a2ui/{surface}'
     body = None
     if write:
@@ -103,6 +105,12 @@ def snapshot(module=None):
         row=dict(id=name,label=label,enabled=enabled[name],installed=installed,status='ready' if ready else 'stopped' if installed else 'unavailable',url=f'http://localhost:{port}/' if ready else None)
         if name=='audio':
             row['projectionReady']=ready and getattr(module,'spatializer_projection_ready',lambda:False)()
+        if name=='guitar' and ready:
+            try:
+                projection=project({'op':'projection-read','service':'guitar'})
+                row['projectionReady']=projection['status']==200 and projection['payload'][0]['createSurface']['surfaceId']=='guitar'
+            except (OSError,ValueError,IndexError,KeyError,TypeError):
+                row['projectionReady']=False
         rows.append(row)
     profile=HOME/'.config/harmonic-lab/launch.json'
     config=json.loads(profile.read_text()) if profile.is_file() else {'services':enabled,'environment':{}}

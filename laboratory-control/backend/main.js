@@ -6,7 +6,7 @@ const csrf=crypto.randomBytes(24).toString('hex');
 const pending=new Map();
 const projectionReads=new Map();
 const projectionStreams=new Set();
-const projectionSurfaces=new Set(['weaver','rostro','spatializer']);
+const projectionSurfaces=new Set(['weaver','rostro','spatializer','guitar']);
 function config(){const x=JSON.parse(fs.readFileSync(path.join(state,'control.json'),'utf8'));if(!Array.isArray(x.hosts)||x.hosts.length>8)throw Error('Invalid receiving configuration');return x;}
 function host(id){return config().hosts.find(x=>x.id===id);}
 function connectReceiver(h,request){
@@ -78,6 +78,8 @@ async function sendProjection(req,res,u,surface,kind){
   return json(res,404,{message:'Esta mesa no tiene ese instrumento disponible.'});
  if(kind==='/events')return streamProjection(res,h,surface);
  const write=req.method==='POST';
+ if(write&&surface==='guitar')
+  return json(res,403,{message:'Usá el controlador local para operar la guitarra.'});
  const op=write?'projection-action':'projection-read';
  const key=JSON.stringify([h.id,surface]);
  let result;

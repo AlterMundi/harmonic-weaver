@@ -61,10 +61,17 @@ class AgentTests(unittest.TestCase):
         with patch.object(a, 'HTTPConnection') as connect:
             for request in (
                 {'op': 'projection-events', 'service': 'weaver', 'port': 18879},
-                {'op': 'projection-events', 'service': 'guitar'},
+                {'op': 'projection-events', 'service': 'board'},
             ):
                 with self.assertRaises(ValueError):
                     a.stream_projection(request)
+            connect.assert_not_called()
+
+    def test_guitar_projection_never_relays_device_actions(self):
+        request = {'op':'projection-action','service':'guitar',
+                   'envelope':{'version':'1.0','action':{'surfaceId':'guitar','name':'start'}}}
+        with patch.object(a, 'HTTPConnection') as connect:
+            self.assertEqual(a.project(request)['status'],403)
             connect.assert_not_called()
 
     def test_projection_relays_weaver_conflict_as_a_receipt(self):

@@ -117,7 +117,8 @@ receivers must keep them within that already authorized audience.
   a write.
 
 The same contract recognizes `rostro` and `spatializer` when selected.
-Weaver and Rostro use port 8765. Spatializer uses the loopback projection on
+Weaver and Rostro use port 8765. The Guitar read projection uses the existing
+controller on port 18879. Spatializer uses the loopback projection on
 port 5051 and the existing OSC engine independently of Weaver or Shaper.
 The restricted agent contacts only these fixed endpoints. It cannot forward arbitrary
 requests or choose a port, and checks that each action targets the selected
@@ -145,6 +146,14 @@ the body laboratory untouched. When the existing audio profile has no
 compatible input or output, the station reports the failure and offers a
 manual retry. Starting the projection does not select a signal source or
 activate recording.
+
+For H.B. Guitar, `?service=guitar&projection=guitar` opens the existing
+controller and mounts its surface if the receiver has the candidate A2UI
+controller installed and the projection is selected. The Home adapter and
+receiver deny Guitar action requests. The state subscription exposes no
+serial logs and never opens the board. Start, Stop and Save still belong to
+the device-local controller. A receiver with the previous release keeps its
+ordinary controller link.
 
 Close the event stream when the visitor leaves the station. The gateway
 releases the corresponding SSH process when its HTTP client disconnects.
