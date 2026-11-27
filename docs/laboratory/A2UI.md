@@ -387,17 +387,25 @@ come from the baseline definition.
 The [Harmonic Lab architecture](integrations/ARCHITECTURE.md) defines the room
 experience, domain owners, and receiving acceptance for the full migration.
 
-The development branch established shared Weaver and Spatializer flows and the
-Rostro tuning contract. It did not replace the instruments' operational views.
-Keep the current operator surfaces available during receiving qualification.
+The authorized Legion gateway reports seven A2UI surfaces. The operator
+inventory also includes the existing service and profile controls and the
+specialized capture and research workflows.
 
-| Surface | Current shared contract | Remaining receiving work |
+| Surface | Where it opens | Remaining receiving work |
 | --- | --- | --- |
-| Weaver, HarMoCAP and Shaper | Lab session and revision; mix, ready-video selection and calibration, and existing Shaper routing through protected Holodeck surfaces | Carry the remaining operator controls, new-video preparation, and explicit host device selection through the same domain operations |
-| Rostro | Shared tuning with per-trial frequency pinning | Bring the full reader and its explicit local camera and trial lifecycle into the A2UI surface |
-| Spatializer | Engine stream and confirmed typed OSC-backed controls | Cover the remaining operator functions against the authoritative engine and mount in Holodeck |
-| H.B. Guitar | The shared A2UI status tabs select parts of the source-bound instrument asset. The local A2UI surface uses the existing controller for typed start, angular replacement, pause, stop and save. Legion serves both surfaces with the same selected model. For an idle stop, the controller checks the current revision and chooses its own observed actuator. | Qualify the paired-human room visit and the local actions on the actual board. |
-| Lab service control | Authenticated per-workstation panel and restricted launcher | Qualify station open, stopped-to-ready, reuse and failure on an authorized receiver; mount the instrument once ready |
+| Weaver | Weaver table and Lab web projection | Finish the remaining preset file and operator workflows. Verify a live change across the room and web on the same active session. |
+| HarMoCAP | Weaver table's tracking controls and Lab web projection | Verify protected playback with a selected clip. Finish browser ingestion and copy destinations. Qualify optional cameras and recording with the receiving operator. |
+| Shaper | Shaper table and Lab web projection | Verify that a change in the shared Lab is observed by Shaper and both projections on the receiving workstation. |
+| Rostro | Weaver table's Rostro controls and Lab web projection | Extend A2UI beyond shared tuning to the explicit camera and trial lifecycle. Keep camera frames and trial records local to the participant. |
+| Spatializer | Spatializer table and Lab web projection | Finish remaining operator functions and verify the selected real engine and device configuration. |
+| H.B. Guitar | Guitar table and controller web projection | Qualify the paired-human room visit and the physically authorized local controller actions. |
+| Ruteos | Weaver table's Ruteos controls and the Stage patchbay | Verify room and web on an available Stage, including session replacement and explicit activation. |
+| Lab service and profile control | Authenticated per-workstation web operator panel and instrument startup state in each table | Migrate the operator overview and profile actions to A2UI. Qualify live stopped-to-ready and failure where existing device and host settings permit. |
+| Capture, export and research | Native Lab operator views, with existing HarMoCAP A2UI controls for capture and prepared takes | Audit the remaining explicit recording, artifact, export and research actions against the native owners. |
+
+The deployed Holodeck client projects instrument controls as native Three.js
+geometry. Web and world controls use the same existing Lab action and event
+contracts. The local operator views remain available during migration.
 
 A Holodeck station uses the selected receiver's existing
 [service control](integrations/CONTROL_PANEL.md). Opening the station may
