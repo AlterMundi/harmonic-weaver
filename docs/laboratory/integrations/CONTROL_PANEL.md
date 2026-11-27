@@ -523,6 +523,22 @@ that condition rather than inventing success or opening a closed port.
 
 ## Source, deployment and recovery
 
+The pending Legion receiver candidate is the Weaver branch at
+`405ae943a33b`. The retained receiving archive starts with `dcf066e86a76`.
+It carries the 17 changed receiver source files and the fixed agent.
+The offline read-only receiver check verifies the candidate hashes and
+distinguishes baseline files, already-current files and local
+divergence, including on a partially updated checkout. Its controlled
+trials left all source files and unrelated operator settings intact.
+Use the exact candidate against Legion's actual checkout when access
+returns. The archive and trial do not represent an installation.
+
+The current protected panel returns online status for the gateway
+itself and reports Legion offline. The established Linux SSH path
+returns “No route to host” through the existing ZeroTier interface,
+so the receiver checkout, physical devices and real instrument trial
+remain unobserved in this pass.
+
 `laboratory-control/index.html` and `app.js` are the single frontend source;
 `backend/main.js` is the Node24 HTTP adapter; `backend/agent.py` is the receiving
 operation writer. The deployable Home bundle flattens the frontend beside the
