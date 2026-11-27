@@ -19,6 +19,7 @@ SERVICES={'guitar':(18879,'Guitarra'),'audio':(5050,'Spatializer'),'body':(8765,
 PROJECTION_SURFACES = frozenset({'weaver', 'shaper', 'rostro', 'harmocap', 'spatializer', 'guitar', 'router'})
 PROJECTION_LIMIT = 120 * 1024
 PREVIEW_RANGE_LIMIT = 4 * 1024**2
+TAKE_DOWNLOAD_LIMIT = 512 * 1024**2
 
 
 def router_session(value):
@@ -134,6 +135,42 @@ def stream_preview(request):
         header = {'status': 206, 'mime': mime, 'first': first, 'last': end, 'total': total}
         output.write(json.dumps(header).encode() + b'\n')
         output.write(content)
+    finally:
+        connection.close()
+
+
+def stream_take_download(request):
+    fields = {'op', 'session', 'export', 'generation', 'format'}
+    if set(request) != fields or request['format'] not in ('mp4', 'mkv') or any(
+        not isinstance(request[key], str) or not re.fullmatch(r'[a-f0-9]{32}', request[key])
+        for key in ('session', 'export', 'generation')
+    ):
+        raise ValueError('Descarga de toma inválida')
+    path = '/api/a2ui/harmocap/take/' + '/'.join(request[key] for key in ('session', 'export', 'generation', 'format'))
+    connection = HTTPConnection('127.0.0.1', SERVICES['body'][0], timeout=16)
+    output = sys.stdout.buffer
+    try:
+        connection.request('GET', path)
+        response = connection.getresponse()
+        if response.status == 404:
+            output.write(b'{"status":404}\n')
+            return
+        length = response.getheader('Content-Length', '')
+        if response.status != 200 or not re.fullmatch(r'[1-9][0-9]{0,11}', length):
+            raise ValueError('No se pudo abrir la toma')
+        remaining = int(length)
+        if remaining > TAKE_DOWNLOAD_LIMIT:
+            output.write(b'{"status":413}\n')
+            return
+        output.write(json.dumps({'status': 200, 'size': remaining}).encode() + b'\n')
+        output.flush()
+        while remaining:
+            chunk = response.read(min(128 * 1024, remaining))
+            if not chunk:
+                raise ValueError('La toma no se recibió completa')
+            output.write(chunk)
+            output.flush()
+            remaining -= len(chunk)
     finally:
         connection.close()
 
@@ -328,6 +365,11 @@ if __name__=='__main__':
                 stream_projection(request)
             elif isinstance(request, dict) and request.get('op') == 'preview-media':
                 stream_preview(request)
+            elif isinstance(request, dict) and request.get('op') == 'take-download':
+                try:
+                    stream_take_download(request)
+                except (OSError, ValueError, HTTPException):
+                    raise SystemExit(1)
             else:
                 print(json.dumps({'ok':True,'data':dispatch(request)},ensure_ascii=False))
         except Exception as exc:print(json.dumps({'ok':False,'error':str(exc)[:300]},ensure_ascii=False));raise SystemExit(1)

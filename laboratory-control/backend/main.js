@@ -1,5 +1,6 @@
 'use strict';
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),{spawn}=require('node:child_process'),crypto=require('node:crypto');
+const {once}=require('node:events');
 const root=__dirname,state=process.env.STATE_DIR;
 const assets=fs.existsSync(path.join(root,'index.html'))?root:path.dirname(root);
 const csrf=crypto.randomBytes(24).toString('hex');
@@ -7,6 +8,7 @@ const pending=new Map();
 const projectionReads=new Map();
 const projectionStreams=new Set();
 const previewReads=new Set();
+const takeDownloads=new Set();
 const previewRangeLimit=4*1024*1024;
 const previewFileLimit=512*1024*1024;
 const projectionSurfaces=new Set(['weaver','shaper','rostro','harmocap','spatializer','guitar','router']);
@@ -137,6 +139,59 @@ async function sendPreview(req,res,u,session,job,generation){
  }catch{
   if(!res.destroyed)json(res,503,{message:'El video todavía no está disponible.'});
  }finally{previewReads.delete(read);}
+}
+
+async function sendTakeDownload(res,u,session,exportId,generation,format){
+ const h=host(u.searchParams.get('host'));
+ if(!h||!Array.isArray(h.projectionSurfaces)||!h.projectionSurfaces.includes('harmocap'))
+  return json(res,404,{message:'Toma no disponible en este equipo.'});
+ if(takeDownloads.has(h.id)||takeDownloads.size>=2)
+  return json(res,503,{message:'Ya hay una descarga en curso. Volvé a intentar cuando termine.'});
+ const lifetime=new AbortController();
+ const child=connectReceiver(h,{op:'take-download',session,export:exportId,generation,format});
+ const exited=new Promise(resolve=>child.once('close',resolve));
+ const stop=()=>{lifetime.abort();child.kill('SIGTERM');};
+ child.once('error',stop);
+ res.once('close',stop);
+ const deadline=setTimeout(stop,180000);
+ takeDownloads.add(h.id);
+ let initial=Buffer.alloc(0),length=0,written=0;
+ try{
+  for await(let chunk of child.stdout){
+   if(lifetime.signal.aborted)throw Error('Download disconnected');
+   if(initial!==null){
+    const prefix=Buffer.concat([initial,chunk]), end=prefix.indexOf(10);
+    if(end<0&&prefix.length<=1024){initial=prefix;continue;}
+    if(end<0||end>1023)throw Error('Invalid download header');
+    const header=JSON.parse(prefix.subarray(0,end).toString('utf8'));
+    if(header.status===404)return json(res,404,{message:'La toma preparada ya no está disponible.'});
+    if(header.status===413)return json(res,413,{message:'La toma es demasiado grande. Descargala desde el laboratorio del equipo.'});
+    length=header.size;
+    if(header.status!==200||!Number.isSafeInteger(length)||length<1||length>previewFileLimit)
+     throw Error('Invalid download length');
+    res.writeHead(200,{'Content-Type':format==='mp4'?'video/mp4':'video/x-matroska',
+     'Content-Length':length,'Content-Disposition':`attachment; filename="HarmoCap-${exportId.slice(0,8)}.${format}"`,
+     'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Accept-Ranges':'none'});
+    initial=null;
+    chunk=prefix.subarray(end+1);
+   }
+   written+=chunk.length;
+   if(written>length)throw Error('Download exceeded declared size');
+   if(chunk.length&&!res.write(chunk))await once(res,'drain',{signal:lifetime.signal});
+  }
+  if(await exited!==0||lifetime.signal.aborted||initial!==null||written!==length)throw Error('Incomplete download');
+  res.end();
+ }catch{
+  if(!res.destroyed){
+   if(res.headersSent)res.destroy();
+   else json(res,503,{message:'No se pudo descargar la toma. Revisá el estado del equipo.'});
+  }
+ }finally{
+  clearTimeout(deadline);
+  res.removeListener('close',stop);
+  stop();
+  takeDownloads.delete(h.id);
+ }
 }
 
 async function sendProjection(req,res,u,surface,kind){
@@ -395,6 +450,8 @@ const server=http.createServer(async(req,res)=>{
  try{
   const preview=/^\/api\/a2ui\/harmocap\/preview\/([a-f0-9]{32})\/([a-f0-9]{32})\/([a-f0-9]{32})$/.exec(route);
   if(preview&&req.method==='GET')return await sendPreview(req,res,u,...preview.slice(1));
+  const take=/^\/api\/a2ui\/harmocap\/take\/([a-f0-9]{32})\/([a-f0-9]{32})\/([a-f0-9]{32})\/(mp4|mkv)$/.exec(route);
+  if(take&&req.method==='GET')return await sendTakeDownload(res,u,...take.slice(1));
   const [,surface,kind]=/^\/api\/a2ui\/([a-z]+)(\/(?:actions|events))?$/.exec(route)||[];
   if(surface===operatorSurface&&(kind==='/actions'?req.method==='POST':req.method==='GET')){
    const h=host(u.searchParams.get('host'));
