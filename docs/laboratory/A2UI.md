@@ -292,8 +292,11 @@ requires its separately selected fixture.
   returned 404, unsupported byte positions returned 416, and closing the
   source removed its preview. Gateway `d3233524817c` and the fixed
   Legion agent are installed and qualified for the real receiving 404.
-  The installed body session and current Holodeck client still precede
-  media playback support. Browser uploads and manual device indices remain
+  The updated body receiver on Legion serves Weaver, Shaper and HarMoCAP
+  after a scoped stopped-to-ready cutover with its saved JACK profile.
+  The protected receiver delivered a HarMoCAP event and rejected an old
+  session action after restart. Positive live media relay and the
+  published Holodeck browser package still await receiving verification. Browser uploads and manual device indices remain
   in the native interface.
 - **Shaper:** master and per-voice gain write the existing Weaver preset.
   Per-voice mute and solo and the Shaper output level use the same preset

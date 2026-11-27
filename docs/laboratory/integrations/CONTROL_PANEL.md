@@ -211,9 +211,9 @@ rollback `b136b2a0ae1c`. The installed agent digest begins
 `harmonic-lab-agent.rollback.previous` file. The actual forced SSH route
 returned the receiving 404 for an unknown preview, the gateway rejected
 an invalid range with 416, and the anonymous HTTPS request returned 401.
-The installed JACK body session was kept running. An actual 206 with
-media and a paired Holodeck visit still require the body and Holodeck
-receiving releases. Browser uploads and numeric camera index fallback
+The JACK body receiver later adopted the combined A2UI update. An
+actual 206 through the live media relay and a paired Holodeck visit
+remain to be verified. Browser uploads and numeric camera index fallback
 still use the native body lab.
 
 The staged body update combines the cumulative source patch against
@@ -228,6 +228,21 @@ preserved. The staged rollout retains the existing face assets and
 requires checking the exact source preimage before switching at the
 body lifecycle boundary. The isolated HTTP result does not establish
 live media routing through the fixed receiver.
+
+Legion subsequently completed the stopped-to-ready update with patch
+digest `046cc09d0566`. The installer observed no source, recording,
+export, active voices or connected body clients before releasing the
+owned body launcher. The ordinary launcher rebuilt and started the
+receiver with the unchanged JACK profile. The persisted configuration
+and its revision matched their preimages. A process restart creates a
+new session identity. The first candidate was rolled back when an
+incorrect check expected reuse of that identity. The corrected activation
+verified the new identity, exact persisted configuration and available
+Weaver, Shaper and HarMoCAP surfaces. Through the real protected gateway
+and forced SSH receiver, HarMoCAP returned its initial event and rejected
+an old session action with 409. The rollback preimages are retained
+under `body-a2ui.rollback.previous`. No source, camera or recording
+was started. The standalone Spatializer audio service was left stopped.
 
 With a recent observation from the current camera, HarMoCAP selects and
 calibrates a tracked person through the same Lab runtime. Weaver reflects
