@@ -218,10 +218,13 @@ confirmed value. Browser proof used the drawn trial, a direct change from
 consent, measures, trial notes and exports stay under the local browser's
 control.
 
-In A2UI mode the local Basic Catalog also renders connect/disconnect, take or
-cancel a reference, enable/mute sound, and start or interrupt a trial. The
-browser dispatches those typed events to the existing facial mirror callbacks
-after consulting its own consent and current trial state. This surface has
+In A2UI mode the local Basic Catalog renders source selection, camera
+connect, disconnect and refresh, taking or cancelling a reference, sound,
+trial start and interruption, export and withdrawal. The browser dispatches
+those typed events to the existing facial mirror callbacks after checking
+local consent and trial state. A camera list is read only after consent.
+Device selection, the consent fields, file selection and measurement
+visualization stay local to the reader. This surface has
 no server action route. The shared tuning is still a separate revisioned
 instrument setting. Run the ordinary mirror Playwright checks with
 `FACE_A2UI=1` to exercise the local actions. Five checks passed in Chromium,
@@ -396,7 +399,7 @@ specialized capture and research workflows.
 | Weaver | Weaver table and Lab web projection | Finish the remaining preset file and operator workflows. Verify a live change across the room and web on the same active session. |
 | HarMoCAP | Weaver table's tracking controls and Lab web projection | Verify protected playback with a selected clip. Finish browser ingestion and copy destinations. Qualify optional cameras and recording with the receiving operator. |
 | Shaper | Shaper table and Lab web projection | Verify that a change in the shared Lab is observed by Shaper and both projections on the receiving workstation. |
-| Rostro | Weaver table's Rostro controls and Lab web projection | Extend A2UI beyond shared tuning to the explicit camera and trial lifecycle. Keep camera frames and trial records local to the participant. |
+| Rostro | Shared tuning in Weaver's table and web projection. Local A2UI controls run the camera and trial lifecycle in the participant's reader. | Qualify a live visit with camera hardware and a participant. Continue coverage of instrument settings and local forms. |
 | Spatializer | Spatializer table and Lab web projection | Finish remaining operator functions and verify the selected real engine and device configuration. |
 | H.B. Guitar | Guitar table and controller web projection | Qualify the paired-human room visit and the physically authorized local controller actions. |
 | Ruteos | Weaver table's Ruteos controls and the Stage patchbay | Verify room and web on an available Stage, including session replacement and explicit activation. |

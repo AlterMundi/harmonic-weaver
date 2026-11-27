@@ -142,3 +142,23 @@ entry/chunk readback. This does not require restarting native body or audio.
 
 The selected0.6 source is `f4de58526e7776e882fccf6bfbe93cb12bc54262`.
 Its receiving source/build/served checks and device/human acceptance are separate.
+
+
+### Local A2UI on Legion
+
+The A2UI reader executes camera, trial and export actions only in its own
+browser. The Holodeck tuning surface continues to use the shared frequency
+setting and does not receive private browser state.
+
+On November 27 the live Face-only update selected entry `d3d033e203c5`,
+with `1012434a343a` as rollback. A baseline build matched the served
+entry and assets before switching. All 18 previous hashed assets remained
+readable, and the body session identity stayed the same. The face model
+and WASM bytes matched the previous build.
+
+The read-only Chromium receiving probe mounted the exact new entry on
+Legion. Source selection made zero camera or device-list requests before
+consent. Export with an empty session stayed disabled. The local Chromium
+fixture verified camera denial, synthetic track release from Investigación,
+private export and withdrawal, and reference and sound controls. Device
+and participant acceptance remain open.
