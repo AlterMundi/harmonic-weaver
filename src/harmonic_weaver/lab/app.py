@@ -455,7 +455,8 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
         return state
 
     app.include_router(a2ui_router(session, snapshot, spatializer, _local_request, runtime, spatializer_write,
-                                  host_camera=host_camera, capture=capture, exports=exports, perception=perception))
+                                  host_camera=host_camera, capture=capture, exports=exports, perception=perception,
+                                  recording_storage=recording))
 
     def current_controls():
         state = snapshot()
@@ -471,6 +472,7 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
             result["capture"] = capture.projection(state)
             result["takes"] = capture.recent_takes()
             result["export"] = exports.projection(take["id"] for take in result["takes"])
+            result["take_copies"] = recording.projection(result["export"]["id"])
         return result
 
     @app.get("/api/lab/controls")
@@ -480,7 +482,8 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
     @app.post("/api/lab/controls")
     def change_controls(body: ControlCommand):
         try:
-            apply_control(session, body, runtime, host_camera=host_camera, capture=capture, exports=exports, perception=perception)
+            apply_control(session, body, runtime, host_camera=host_camera, capture=capture, exports=exports,
+                          perception=perception, recording_storage=recording)
         except RevisionConflict as exc:
             return JSONResponse({"error": "revision_conflict", "detail": str(exc),
                                  "state": current_controls()}, status_code=409)

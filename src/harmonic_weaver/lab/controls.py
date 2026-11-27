@@ -7,6 +7,7 @@ from pydantic import Field
 
 from ..drivers.spatializer import NATURE_PATH, SPATIALIZER_CONTROLS, mix_revision, nature_revision
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Identifier, Number, Preset
+from .recording_storage import CopyBusy, SaveRequest
 from .store import RevisionConflict, SessionStore
 
 
@@ -182,6 +183,19 @@ class CancelTakeExport(SessionTarget):
     export_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
+class CopyTakeExport(SessionTarget):
+    action: Literal["copyTakeExport"] = "copyTakeExport"
+    export_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    destination_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    format: Literal["mp4", "mkv", "both"]
+
+
+class VerifyTakeCopy(SessionTarget):
+    action: Literal["verifyTakeCopy"] = "verifyTakeCopy"
+    export_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    delivery_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class SetFaceFundamental(RevisionTarget):
     action: Literal["setFaceFundamental"] = "setFaceFundamental"
     fundamental_hz: Number = Field(ge=FACE_HOME_HZ, le=FACE_MAX_HZ)
@@ -190,7 +204,8 @@ class SetFaceFundamental(RevisionTarget):
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetPerformanceControl | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
-                    StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport | ApplySavedPreset | SavePresetCopy,
+                    StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport | CopyTakeExport | VerifyTakeCopy |
+                    ApplySavedPreset | SavePresetCopy,
                     Field(discriminator="action")]
 
 
@@ -238,9 +253,26 @@ def controls_state(state):
     }
 
 
-def apply_control(store: SessionStore, command: Command, runtime=None, *, host_camera=None, capture=None, exports=None, perception=None):
+def apply_control(store: SessionStore, command: Command, runtime=None, *, host_camera=None, capture=None,
+                  exports=None, perception=None, recording_storage=None):
     if command.session_id != store.state.session_id:
         raise RevisionConflict("La sesión de laboratorio cambió.")
+    if isinstance(command, (CopyTakeExport, VerifyTakeCopy)):
+        if exports is None or recording_storage is None:
+            raise ValueError("La copia de tomas no está disponible.")
+        with exports.lock:
+            observed = exports.snapshot()
+            if observed.get("id") != command.export_id or observed["status"] != "complete":
+                raise RevisionConflict("Cambió el video preparado.")
+            if isinstance(command, VerifyTakeCopy):
+                return recording_storage.verify_projected(command.delivery_id, command.export_id)
+            if (observed.get("preview") or {}).get("status") != "complete" and command.format != "mkv":
+                raise ValueError("Solo está listo el archivo MKV.")
+            try:
+                return recording_storage.start(command.export_id,
+                    SaveRequest(destination_id=command.destination_id, format=command.format))
+            except CopyBusy as exc:
+                raise RevisionConflict(str(exc)) from exc
     if isinstance(command, PresetTarget):
         body = dict(source_revision=command.source_revision, person_id=command.person_id,
                     calibration_id=command.calibration_id)

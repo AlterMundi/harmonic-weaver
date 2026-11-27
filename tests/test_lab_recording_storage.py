@@ -69,6 +69,69 @@ def test_cancel_does_not_create_a_destination(tmp_path):
     assert storage.pick('folder')=={'status':'cancelled'} and not storage.destinations()
 
 
+def test_harmocap_projects_copy_and_verification_through_recording_storage(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from harmonic_weaver.lab.runtime import LaboratoryRuntime
+    from harmonic_weaver.lab.store import SessionStore
+
+    store = SessionStore(tmp_path)
+    runtime = LaboratoryRuntime(store, camera=SimpleNamespace(close=lambda: None),
+                                audio=SimpleNamespace(close=lambda: None, snapshot=lambda: {}))
+    monkeypatch.setattr(runtime, "start", lambda: None)
+    app = create_app(tmp_path, store=store, runtime=runtime)
+    storage = app.state.recording_storage
+    folder = tmp_path / "private-folder"
+    folder.mkdir()
+    desktop = Desktop(folder)
+    storage.desktop = desktop
+    destination = storage.pick("folder")["destination"]["id"]
+    export_id = "a" * 32
+    artifact_dir = tmp_path / "private-export"
+    artifact_dir.mkdir()
+    video = artifact_dir / "preview.mp4"
+    video.write_bytes(b"generated sample")
+    job = {"id": export_id, "status": "complete", "directory": str(artifact_dir), "capture_id": "b" * 32,
+           "preview": {"status": "complete", "sha256": hashlib.sha256(video.read_bytes()).hexdigest()}}
+    storage.exports.job = storage.exports.jobs[export_id] = job
+    surface = "/api/a2ui/harmocap"
+
+    def send(client, name, button, **context):
+        return client.post(surface + "/actions", json={"version": "1.0", "action": {
+            "name": name, "sourceComponentId": button, "surfaceId": "harmocap",
+            "timestamp": "2026-11-27T00:00:00Z", "context": {
+                "sessionId": store.state.session_id, "exportId": export_id, **context},
+        }})
+
+    try:
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            initial = client.get(surface)
+            assert "Destino confirmado" in initial.text and folder.as_uri() not in initial.text
+            assert str(artifact_dir) not in initial.text
+            assert send(client, "copyTakeExport", "copy_take", destination=["c" * 32], format=["mp4"]).status_code == 422
+            assert send(client, "copyTakeExport", "copy_take", exportId="d" * 32,
+                        destination=[destination], format=["mp4"]).status_code == 409
+            desktop.lose_ack = True
+            with client.websocket_connect("ws://127.0.0.1" + surface + "/live") as other:
+                assert other.receive_json()[0]["createSurface"]["surfaceId"] == "harmocap"
+                assert send(client, "copyTakeExport", "copy_take", destination=[destination], format=["mp4"]).status_code == 200
+                uncertain = finished(storage)
+                assert uncertain["status"] == "unconfirmed"
+                for _ in range(3):
+                    observed = other.receive_json()
+                    if "Guardado sin confirmar" in str(observed):
+                        break
+                assert "Guardado sin confirmar" in str(observed)
+                assert send(client, "copyTakeExport", "copy_take", destination=[destination], format=["mp4"]).status_code == 422
+                assert send(client, "verifyTakeCopy", "verify_copy_" + uncertain["id"], deliveryId=uncertain["id"]).status_code == 200
+                assert finished(storage)["status"] == "complete"
+            assert "Copia verificada" in client.get(surface).text
+            assert client.get("/api/lab/controls").json()["take_copies"]["deliveries"][0]["status"] == "complete"
+            assert [call["action"] for call in desktop.calls] == ["pick", "copy", "verify"]
+            assert len(list(folder.iterdir())) == 1 and video.read_bytes() == b"generated sample"
+    finally:
+        store.close()
+
+
 def test_verified_copy_is_persisted_deduplicated_and_preserves_originals(tmp_path):
     storage,desktop,folder=service(tmp_path);ident=storage.pick('folder')['destination']['id']
     original={p:p.read_bytes() for p in storage.exports.root.iterdir()}

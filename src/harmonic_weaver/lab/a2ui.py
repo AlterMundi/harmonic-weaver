@@ -12,6 +12,7 @@ from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StartIndexedCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
+    CopyTakeExport, VerifyTakeCopy,
     ApplySavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
 )
@@ -22,7 +23,8 @@ ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
 TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "startIndexedCamera", "stopHostCamera",
                     "selectCameraPerson", "calibrateCameraPerson", "startCapture", "stopCapture",
-                    "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo"}
+                    "prepareTakePreview", "cancelTakeExport", "copyTakeExport", "verifyTakeCopy",
+                    "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo"}
 HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", *TRACKING_ACTIONS}
 OPERATIONS = {"apply_master": "setMaster", "apply_output": "setOutputGain", "undo": "undo", "redo": "redo"}
 
@@ -164,19 +166,28 @@ class CancelExportContext(Contract):
     exportId: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
+class CopyExportContext(CancelExportContext):
+    destination: list[str] = Field(min_length=1, max_length=1)
+    format: list[Literal["mp4", "mkv", "both"]] = Field(min_length=1, max_length=1)
+
+
+class VerifyCopyContext(CancelExportContext):
+    deliveryId: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class Action(Contract):
     name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
                   "startHostCamera", "startIndexedCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
                   "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
-                  "applySavedPreset", "savePresetCopy", "setPerformanceControl", "applyMacro"]
+                  "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "savePresetCopy", "setPerformanceControl", "applyMacro"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
     timestamp: AwareDatetime = Field(strict=False)
     context: (ActionContext | ApplyPresetContext | CopyPresetContext | PerformanceContext | MacroContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
-              StartCaptureContext | StopCaptureContext | PrepareTakeContext | CancelExportContext |
+              StartCaptureContext | StopCaptureContext | PrepareTakeContext | CopyExportContext | VerifyCopyContext | CancelExportContext |
               SavedVideoContext | InboxVideoContext | CancelInboxContext | SourceContext)
     userMessage: str | None = None
     catalogId: str | None = None
@@ -520,6 +531,50 @@ def take_controls(takes, export, recording):
     return data, section
 
 
+def take_copy_controls(copies, export_status):
+    children = ["copy_title"]
+    section = [{"id": "take_copies", "component": "Column", "children": children},
+               {"id": "copy_title", "component": "Text", "text": "Copias de la toma preparada"}]
+    formats = {"mkv": "MKV", **({"mp4": "MP4", "both": "MP4 y MKV"} if export_status == "complete" else {})}
+    labels = {row["id"]: f"{'Drive' if row['kind'] == 'drive' else 'Carpeta del equipo'} · {row['label']}"
+              for row in copies["destinations"]}
+    data = {}
+    target = {"sessionId": path("sessionId"), "exportId": path("exportId")}
+    if labels:
+        data = {"copyDestination": [next(iter(labels))] if len(labels) == 1 else [],
+                "copyFormat": ["mp4" if "mp4" in formats else "mkv"]}
+        children.extend(["copy_destination", "copy_format", "copy_take"])
+        section.extend([
+            {"id": "copy_destination", "component": "ChoicePicker", "label": "Destino confirmado",
+             "variant": "mutuallyExclusive", "value": path("copyDestination"),
+             "options": [{"value": ident, "label": label} for ident, label in labels.items()]},
+            {"id": "copy_format", "component": "ChoicePicker", "label": "Formato de la copia",
+             "variant": "mutuallyExclusive", "value": path("copyFormat"),
+             "options": [{"value": key, "label": label} for key, label in formats.items()]},
+            *button("copy_take", "Guardar copia", "copyTakeExport", revision=False, **target,
+                    destination=path("copyDestination"), format=path("copyFormat")),
+        ])
+    else:
+        children.append("no_copy_destination")
+        section.append({"id": "no_copy_destination", "component": "Text",
+                        "text": "Elegí una carpeta en el laboratorio del equipo para guardar una copia."})
+    statuses = {"copying": "Guardando", "verifying": "Verificando", "complete": "Copia verificada",
+                "unconfirmed": "Guardado sin confirmar"}
+    for delivery in copies["deliveries"]:
+        ident = delivery["id"]
+        label = labels.get(delivery["destination"], "Destino anterior")
+        status = statuses[delivery["status"]]
+        component = f"copy_status_{ident}"
+        children.append(component)
+        section.append({"id": component, "component": "Text",
+                        "text": f"{label} · {formats.get(delivery['format'], delivery['format'].upper())} · {status}"})
+        if delivery["status"] == "unconfirmed" and delivery["destination"] in labels:
+            verify = f"verify_copy_{ident}"
+            children.append(verify)
+            section.extend(button(verify, "Verificar copia", "verifyTakeCopy", revision=False, **target, deliveryId=ident))
+    return data, section
+
+
 def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbox, video_preview):
     source = state.get("source") or {}
     job = source.get("job") or {}
@@ -583,6 +638,11 @@ def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbo
             data.update(take_data)
             components.extend(section)
             children.append("takes")
+            if "copies" in capture:
+                copy_data, section = take_copy_controls(capture["copies"], capture["export"]["status"])
+                data.update(copy_data)
+                components.extend(section)
+                children.append("take_copies")
     if inbox is not None:
         labels = {"hashing": "Preparando seguimiento…", "probing": "Preparando seguimiento…",
                   "building": "Preparando seguimiento…", "ready": "Seguimiento listo para usar",
@@ -829,8 +889,12 @@ def domain_command(action: Action):
         raise ValueError("El control no corresponde a la biblioteca de presets.")
     if pair == ("prepareTakePreview", "prepare_preview") and isinstance(context, PrepareTakeContext):
         return PrepareTakePreview(**target, take_id=context.selectedTake[0], previous_export_id=context.previousExportId or None)
-    if pair == ("cancelTakeExport", "cancel_export") and isinstance(context, CancelExportContext):
+    if pair == ("cancelTakeExport", "cancel_export") and type(context) is CancelExportContext:
         return CancelTakeExport(**target, export_id=context.exportId)
+    if pair == ("copyTakeExport", "copy_take") and isinstance(context, CopyExportContext):
+        return CopyTakeExport(**target, export_id=context.exportId, destination_id=context.destination[0], format=context.format[0])
+    if isinstance(context, VerifyCopyContext) and pair == ("verifyTakeCopy", f"verify_copy_{context.deliveryId}"):
+        return VerifyTakeCopy(**target, export_id=context.exportId, delivery_id=context.deliveryId)
     if isinstance(context, StopCaptureContext):
         if (action.name, action.sourceComponentId) != ("stopCapture", "stop_capture"):
             raise ValueError("El control no corresponde a esta grabación.")
@@ -1162,7 +1226,8 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
 
 
 def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None, local_request,
-           runtime=None, spatializer_write=False, *, host_camera=None, capture=None, exports=None, perception=None):
+           runtime=None, spatializer_write=False, *, host_camera=None, capture=None, exports=None, perception=None,
+           recording_storage=None):
     endpoints = APIRouter()
     native = APIRouter()
 
@@ -1192,6 +1257,8 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                 if exports is not None and surface_id == "harmocap":
                     recording["takes"] = capture.recent_takes()
                     recording["export"] = exports.projection(take["id"] for take in recording["takes"])
+                    if recording_storage is not None and recording["export"]["status"] in {"complete", "mkv_ready"}:
+                        recording["copies"] = recording_storage.projection(recording["export"]["id"])
             presets = store.preset_choices() if surface_id == "weaver" else ()
             return surface(state, surface_id, tracked_sources=choices, saved_videos=saved,
                            camera=camera, capture=recording, presets=presets, inbox=inbox, video_preview=video_preview)
@@ -1217,7 +1284,8 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                     or (action.name in TRACKING_ACTIONS and surface_id != "harmocap")):
                 raise HTTPException(422, "El control no pertenece a este instrumento.")
             try:
-                apply_control(store, domain_command(action), runtime, host_camera=host_camera, capture=capture, exports=exports, perception=perception)
+                apply_control(store, domain_command(action), runtime, host_camera=host_camera, capture=capture,
+                              exports=exports, perception=perception, recording_storage=recording_storage)
             except RevisionConflict:
                 return JSONResponse({
                     "message": "El laboratorio cambió en otra interfaz. Revisá el estado y volvé a intentarlo.",

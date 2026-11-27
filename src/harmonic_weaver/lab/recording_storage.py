@@ -1,5 +1,6 @@
 """Recording preferences and explicitly selected, verified output destinations."""
 import json
+from itertools import islice
 import os
 from pathlib import Path
 import subprocess
@@ -103,6 +104,30 @@ class RecordingStorage:
             return {'status':'selected','destination':row}
         finally:self.picker_lock.release()
     def list(self):return json.loads(json.dumps(list(self.jobs.values())))
+    def projection(self, export_id):
+        if export_id is None:
+            return {"destinations": [], "deliveries": []}
+        with self.lock:
+            account = self.account().casefold()
+            rows = (row for row in self.destinations()
+                    if row["kind"] == "folder" or (account and row.get("account", "").casefold() == account))
+            destinations = [{"id": row["id"], "kind": row["kind"], "label": str(row["label"]).rsplit("/", 1)[-1][:80]}
+                            for row in islice(rows, 16)]
+            matching = (job for job in reversed(self.jobs.values()) if job["export_id"] == export_id)
+            deliveries = [{"id": job["id"], "destination": job["destination"]["id"],
+                           "format": job["format"], "status": job["status"]}
+                          for job in islice(matching, 8)]
+            return {"destinations": destinations, "deliveries": deliveries}
+
+    def verify_projected(self, ident, export_id):
+        with self.lock:
+            job = self.jobs.get(ident)
+            if (job is None or job["export_id"] != export_id or job["status"] != "unconfirmed"
+                    or (job["destination"]["kind"] == "drive"
+                        and job["destination"].get("account", "").casefold() != self.account().casefold())):
+                raise ValueError("Ese guardado ya no está pendiente de verificación.")
+            return self.verify(ident)
+
     def _save_job(self,job):self._write('deliveries/'+job['id']+'.json',job)
     def start(self,export_id,request):
         request=SaveRequest.model_validate(request)
