@@ -181,6 +181,57 @@ def test_router_prepares_a_route_from_stage_contracts_without_activating_it():
     assert tuple(recorder.records) == outputs
 
 
+def test_router_removes_only_the_selected_version_in_an_inactive_scene():
+    engine, recorder, *_ = ready_engine()
+    engine.upsert_scene(scene(routes=[route()]), engine.stage_revision)
+    engine.switch_scene("main", 1, engine.stage_revision)
+    engine.upsert_scene(scene("next", routes=[route()]), engine.stage_revision)
+    before = engine.snapshot(("stage", "routes"))
+    outputs = tuple(recorder.records)
+
+    with TestClient(create_app(engine, runtime_mode="performance"), base_url="http://127.0.0.1") as client:
+        def envelope():
+            return client.get("/api/a2ui/router").json()[0]["createSurface"]
+
+        def write(selected, control="remove_route"):
+            confirmed = envelope()["dataModel"]["confirmed"]
+            return client.post("/api/a2ui/router/actions", json={"version": "1.0", "action": {
+                "surfaceId": "router", "name": "removeRoute", "sourceComponentId": control,
+                "timestamp": "2026-11-27T03:00:00Z",
+                "context": {"sessionId": confirmed["sessionId"], "revision": confirmed["revision"],
+                            "route": [selected]},
+            }})
+
+        def choice(view):
+            option, = next(c["options"] for c in view["components"] if c["id"] == "remove_route_choice")
+            return option["value"]
+
+        original = route()
+        stale = choice(envelope())
+        active = control_id("remove", f"main/1/{original['route_id']}/1")
+        assert write(active).status_code == 409
+        updated = {**original, "route_version": 2, "label": "Actualizada"}
+        engine.update_route("next", original["route_id"], 1, updated, engine.stage_revision)
+        assert write(stale).status_code == 409  # Fresh Stage revision, obsolete route selection.
+        current = choice(envelope())
+        assert current != stale
+        assert write(current, "create_route").status_code == 422
+        with client.websocket_connect("ws://127.0.0.1/api/a2ui/router/live") as first, \
+                client.websocket_connect("ws://127.0.0.1/api/a2ui/router/live") as second:
+            assert first.receive_json() == second.receive_json()
+            assert write(current).status_code == 200
+            assert first.receive_json() == second.receive_json()
+        assert write(current).status_code == 409
+
+    state = engine.snapshot(("stage", "scenes", "routes"))
+    draft = next(item for item in state["scenes"] if item["scene_id"] == "next")
+    assert draft["routes"] == []
+    assert state["routes"] == before["routes"]
+    assert state["stage"]["active_scene_id"] == "main"
+    assert state["stage"]["activation_generation"] == before["stage"]["activation_generation"]
+    assert tuple(recorder.records) == outputs
+
+
 def test_websocket_handshake_snapshot_and_route_create_event_round_trip() -> None:
     engine, _recorder, _source, _instrument = ready_engine()
     engine.upsert_scene(scene(routes=[]), engine.stage_revision)

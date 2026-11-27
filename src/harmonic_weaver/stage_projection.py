@@ -1,6 +1,7 @@
 """A2UI controls backed by the headless Weaver Stage."""
 
 from hashlib import sha256
+from itertools import islice
 import re
 from time import time_ns
 from typing import Annotated, Literal
@@ -66,13 +67,18 @@ class SetRouteScale(StageRevision):
     end: FiniteFloat
 
 
+class RemoveRoute(StageRevision):
+    route: tuple[Identity]
+
+
 class RouterAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: Literal["selectScene", "setRouteEnabled", "createScene", "duplicateScene", "createRoute", "setRouteScale"]
+    name: Literal["selectScene", "setRouteEnabled", "createScene", "duplicateScene", "createRoute", "setRouteScale",
+                  "removeRoute"]
     surfaceId: Literal["router"]
     sourceComponentId: Identity
     timestamp: AwareDatetime
-    context: SelectScene | SetRouteEnabled | CreateScene | DuplicateScene | CreateRoute | SetRouteScale
+    context: SelectScene | SetRouteEnabled | CreateScene | DuplicateScene | CreateRoute | SetRouteScale | RemoveRoute
 
 
 class RouterEnvelope(BaseModel):
@@ -181,6 +187,23 @@ def scale_controls(components, children, scenes):
            scale=path("draft/route_scale"), start=path("draft/scale_start"), end=path("draft/scale_end"))
 
 
+def removable_routes(scenes):
+    for scene in scenes:
+        for route in scene["routes"]:
+            identity = f"{scene['scene_id']}/{scene['scene_version']}/{route['route_id']}/{route['route_version']}"
+            identifier = control_id("remove", identity)
+            yield identifier, scene, route
+
+
+def route_removal_controls(components, children, scenes):
+    choices = [(identifier, f"{scene['name'][:80]} · {(route.get('label') or route['route_id'])[:100]}")
+               for identifier, scene, route in islice(removable_routes(scenes), ROUTE_LIMIT)]
+    if choices:
+        picker(components, children, "remove_route_choice", "Ruta de una escena inactiva", choices)
+        button(components, children, "remove_route", "Quitar ruta seleccionada", "removeRoute",
+               route=path("draft/remove_route_choice"))
+
+
 def stage_view(stage, state, revision):
     active = state["stage"]["active_scene_id"]
     scenes, routes = state["scenes"], state["routes"]
@@ -191,7 +214,8 @@ def stage_view(stage, state, revision):
                  "status": "Salidas en pausa de seguridad" if state["stage"]["panic"]["active"] else "Ruteo disponible"}
     data = {"confirmed": confirmed, "draft": {"sceneName": "", "route_scene": [], "route_input": [],
                                                "route_destination": [], "routeBindings": "", "route_combine": ["mean"],
-                                               "route_scale": [], "scale_start": "", "scale_end": ""}}
+                                               "route_scale": [], "scale_start": "", "scale_end": "",
+                                               "remove_route_choice": []}}
     children = ["stage_mode", "active_scene", "status"]
     components = [
         {"id": "root", "component": "Column", "children": children},
@@ -229,6 +253,7 @@ def stage_view(stage, state, revision):
     authored_scenes = [s for s in inactive_scenes if 'routes' in s]
     author_route_controls(components, children, authored_scenes, *route_catalog(state))
     scale_controls(components, children, authored_scenes)
+    route_removal_controls(components, children, authored_scenes)
     if len(inactive_scenes) > SCENE_LIMIT or len(routes) > ROUTE_LIMIT:
         children.append("patchbay")
         components.append({"id": "patchbay", "component": "Text",
@@ -314,6 +339,10 @@ def create_stage_router(stage):
                 if change.sourceComponentId != "set_route_scale":
                     raise HTTPException(422, "El control no corresponde a la escala de la ruta.")
                 update_route_scale(stage, state, revision, ctx)
+            elif change.name == "removeRoute" and isinstance(ctx, RemoveRoute):
+                if change.sourceComponentId != "remove_route":
+                    raise HTTPException(422, "El control no corresponde a la eliminación de rutas.")
+                remove_route(stage, state, revision, ctx)
             else:
                 raise HTTPException(422, "La acción no corresponde al ruteo.")
         except WeaverError as exc:
@@ -385,3 +414,16 @@ def update_route_scale(stage, state, revision, context):
     route['transforms'][index]['out'] = [context.start, context.end]
     stage.command("route.update", {"scene_id": scene['scene_id'], "route_id": route['route_id'],
                                   "route": route, "expected_route_version": version, "expected_stage_revision": revision})
+
+
+def remove_route(stage, state, revision, context):
+    active = state["stage"]["active_scene_id"]
+    scenes = (scene for scene in state["scenes"] if "routes" in scene and scene["scene_id"] != active)
+    selected, = context.route
+    match = next(((scene, route) for key, scene, route in removable_routes(scenes) if key == selected), None)
+    if match is None:
+        raise HTTPException(409, "La ruta cambió o su escena está activa. Volvé a elegir una ruta inactiva.")
+    scene, route = match
+    stage.command("route.delete", {"scene_id": scene["scene_id"], "route_id": route["route_id"],
+                                  "expected_route_version": route["route_version"],
+                                  "expected_stage_revision": revision})
