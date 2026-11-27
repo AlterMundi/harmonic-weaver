@@ -6,12 +6,14 @@ const requestedService=params.get('service');
 const stationService=Object.hasOwn(labels,requestedService)?requestedService:null;
 const surfaceByService={body:'weaver',audio:'spatializer',guitar:'guitar'};
 const projectedSurface=params.get('projection')===surfaceByService[stationService]?params.get('projection'):null;
+const showInstrument=stationService==='body'&&params.getAll('service').length===1&&
+ params.getAll('view').length===1&&params.get('view')==='instrumento';
 const inProgress=job=>['queued','starting'].includes(job?.phase);
 const projectionSelected=h=>projectedSurface&&h?.projectionSurfaces?.includes(projectedSurface);
 const readyForStation=(h,s)=>s?.status==='ready'&&
   (projectedSurface!=='spatializer'||!projectionSelected(h)||s.projectionReady===true);
-let stationOpened=false,refreshing=false;
-if(stationService){
+let stationOpened=false,refreshing=false,revealed=false;
+if(projectedSurface){
  $('start-all').hidden=true;
  $('settings').hidden=true;
  document.querySelector('main > p').textContent='Prepará '+labels[stationService]+' para usarlo desde esta mesa.';
@@ -41,7 +43,7 @@ function render(){
  if(!h)return;
  if(!h.online)notice('No podemos conectar con '+h.label+'. Verificá que esté encendido y conectado.');
  for(const s of h.services){
-  if(stationService&&s.id!==stationService)continue;
+  if(projectedSurface&&s.id!==stationService)continue;
   const card=document.createElement('article');card.className='card';
   const title=document.createElement('h2');title.textContent=s.label;card.append(title);
   const state=document.createElement('div');state.className='status'+(s.status==='ready'?' ready':'');
@@ -55,7 +57,27 @@ function render(){
    start.disabled=pending||inProgress(h.job)||!s.enabled||!s.installed;
   }
   const open=document.createElement('a');open.textContent='Abrir interfaz';open.target='_blank';open.rel='noopener';
-  if(s.status==='ready'&&s.url)open.href=s.url;else{open.className='disabled';open.setAttribute('aria-disabled','true');}controls.append(open);card.append(controls);$('services').append(card);
+  if(s.status==='ready'&&s.url){
+   open.href=s.url;
+   if(s.id==='body'&&showInstrument){
+    try{
+     const target=new URL(s.url,document.baseURI);
+     if(target.protocol==='http:'||target.protocol==='https:'){
+      target.searchParams.set('view','instrumento');
+      open.href=target.href;
+     }
+    }catch(error){
+     if(!(error instanceof TypeError))throw error;
+    }
+   }
+  }else{open.className='disabled';open.setAttribute('aria-disabled','true');}
+  controls.append(open);card.append(controls);$('services').append(card);
+  if(!projectedSurface&&s.id===stationService){
+   card.style.borderColor='#8ddcd3';
+   if(!revealed){
+    revealed=true;title.tabIndex=-1;title.focus({preventScroll:true});card.scrollIntoView({block:'center'});
+   }
+  }
  }
  if(!editing&&h.online){
   $('enabled').replaceChildren();for(const id of Object.keys(labels)){const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.dataset.service=id;c.checked=h.profile.services?.[id]??h.services.find(x=>x.id===id)?.enabled??false;l.append(c,' '+labels[id]);$('enabled').append(l);}
@@ -71,14 +93,14 @@ async function refresh(){
   if(!r.ok)throw Error('No se pudo consultar el laboratorio.');
   data=await r.json();csrf=data.csrf;
   const old=chosen;
-  const requireSelection=stationService&&data.hosts.length>1;
+  const requireSelection=projectedSurface&&data.hosts.length>1;
   chosen=data.hosts.some(h=>h.id===chosen)?chosen:requireSelection?'':data.hosts[0]?.id||'';
   const hosts=data.hosts.map(h=>new Option(h.label,h.id));
   if(requireSelection)hosts.unshift(new Option('Elegí un equipo',''));
   $('host').replaceChildren(...hosts);$('host').value=chosen;
   if(!old&&chosen)notice('');
   render();
-  if(stationService){
+  if(projectedSurface){
    const h=selected(),s=h?.services.find(entry=>entry.id===stationService);
    if(!h)notice(data.hosts.length?'Elegí el equipo donde querés usar este instrumento.':'Esta mesa todavía no tiene un equipo configurado.');
    showStationState(h,s);
@@ -99,7 +121,14 @@ async function post(url,body){const r=await fetch(url,{method:'POST',headers:{'C
 async function begin(service){pending=true;render();notice('Solicitando inicio…');try{
  const request={host:chosen,service,id:crypto.randomUUID()};
  if(service==='audio'&&projectedSurface==='spatializer'&&projectionSelected(selected()))request.projection=projectedSurface;
- await post('api/start',request);notice(stationService?'Preparando '+labels[stationService]+'…':'Inicio solicitado. El estado se actualizará cuando cada interfaz esté lista.');await refresh();
+ const {job}=await post('api/start',request);
+ const accepted=job?.id===request.id&&(service==='all'||job.services?.includes(service));
+ if(chosen===request.host){
+  if(accepted)notice(projectedSurface?'Preparando '+labels[stationService]+'…':'Inicio solicitado. El estado se actualizará cuando cada interfaz esté lista.');
+  else if(job?.id!==request.id&&inProgress(job))notice('Este equipo está preparando otro instrumento.');
+  else notice('Inicio sin confirmar. Revisá el estado del equipo.');
+ }
+ await refresh();
  }catch(e){notice(stationService?'No se pudo confirmar el inicio. Consultá el estado antes de volver a intentar.':e.message+' No se repitió la acción.');}finally{pending=false;render();}}
 $('start-all').onclick=()=>begin('all');$('refresh').onclick=refresh;
 $('host').onchange=()=>{

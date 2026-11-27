@@ -158,6 +158,17 @@ the device-local service. The separate `guitar-local` surface is outside
 the gateway allowlist. A receiver with the previous release keeps its ordinary
 controller link.
 
+Legion accepted the updated Guitar controller and restricted agent on
+2026-11-27. The configured Home caller exercised its actual forced SSH
+credential against the fixed agent and received installed readiness, the
+Guitar snapshot and the first live event. The installed agent SHA-256 is
+`69714a51a39518b7e0eaee4760c39b5f260412a6189f48c5cc4b3e82febbf857`.
+The exact predecessor remains beside the installed agent. The protected
+Home package and its explicit per-host projection selection are separate
+receiving updates. The prepared package preserves the deployed workshop
+path and instrument deep link, explicit request acknowledgment, and the
+existing voice input setting.
+
 Close the event stream when the visitor leaves the station. The gateway
 releases the corresponding SSH process when its HTTP client disconnects.
 Each receiver stream lasts up to five minutes and sends a heartbeat during

@@ -125,25 +125,26 @@ async function sendProjection(req,res,u,surface,kind){
 
 const server=http.createServer(async(req,res)=>{
  const u=new URL(req.url,'http://local');
- if(u.pathname==='/health'){res.end('{"ok":true}');return;}
+ const route=u.pathname.replace(/^\/taller-[a-z0-9-]{1,32}(?=\/)/,'');
+ if(route==='/health'){res.end('{"ok":true}');return;}
  try{
-  const [,surface,kind]=/^\/api\/a2ui\/([a-z]+)(\/(?:actions|events))?$/.exec(u.pathname)||[];
+  const [,surface,kind]=/^\/api\/a2ui\/([a-z]+)(\/(?:actions|events))?$/.exec(route)||[];
   if(projectionSurfaces.has(surface)&&(kind==='/actions'?req.method==='POST':req.method==='GET')){
    try{return await sendProjection(req,res,u,surface,kind);}
    catch{return json(res,503,{message:'No se pudo confirmar la respuesta del instrumento.'});}
   }
-  if(req.method==='GET'&&u.pathname==='/api/status'){
+  if(req.method==='GET'&&route==='/api/status'){
    const hosts=await Promise.all(config().hosts.map(async h=>{try{
     const available=Array.isArray(h.projectionSurfaces)?h.projectionSurfaces.filter(surface=>projectionSurfaces.has(surface)):[];
     return {id:h.id,label:h.label,online:true,...await invoke(h,{op:'status'}),projectionSurfaces:available};
    }catch(e){return {id:h.id,label:h.label,online:false,message:e.message,services:[]}}}));
    return json(res,200,{hosts,csrf});
   }
-  if(req.method==='POST'&&['/api/start','/api/configure'].includes(u.pathname)){
+  if(req.method==='POST'&&['/api/start','/api/configure'].includes(route)){
    if(req.headers['x-lab-csrf']!==csrf)return json(res,403,{error:'Actualizá el panel antes de continuar.'});
    const body=await rawBody(req),h=host(body.host);if(!h)return json(res,404,{error:'Equipo no configurado para este panel.'});
    if(pending.has(h.id))return json(res,409,{error:'Este equipo está respondiendo a otra solicitud.'});
-   const request=u.pathname==='/api/start'?{op:'start',service:body.service,id:body.id}:{op:'configure',profile:body.profile};
+   const request=route==='/api/start'?{op:'start',service:body.service,id:body.id}:{op:'configure',profile:body.profile};
    if(request.op==='start'&&body.projection!==undefined){
     if(body.projection!=='spatializer'||request.service!=='audio'||
        !Array.isArray(h.projectionSurfaces)||!h.projectionSurfaces.includes('spatializer'))
@@ -154,7 +155,7 @@ const server=http.createServer(async(req,res)=>{
    try{return json(res,202,{id:h.id,...await action});}finally{pending.delete(h.id)}
   }
   const names={'/':'index.html','/index.html':'index.html','/app.js':'app.js'};
-  const file=names[u.pathname];if(req.method!=='GET'||!file)return json(res,404,{error:'No encontrado'});
+  const file=names[route];if(req.method!=='GET'||!file)return json(res,404,{error:'No encontrado'});
   res.writeHead(200,{'Content-Type':file.endsWith('.js')?'application/javascript; charset=utf-8':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'"});res.end(fs.readFileSync(path.join(assets,file)));
  }catch(e){json(res,503,{error:e.message||'No se pudo completar la acción.'});}
 });
