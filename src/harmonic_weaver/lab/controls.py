@@ -6,7 +6,7 @@ import math
 from pydantic import Field, model_validator
 
 from ..drivers.spatializer import NATURE_PATH, SPATIALIZER_CONTROLS, mix_revision, nature_revision
-from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Identifier, Number, Preset
+from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, BodyVolumeSettings, Contract, Identifier, Number, Preset, ZoneSettings
 from .recording_storage import CopyBusy, SaveRequest
 from .store import RevisionConflict, SessionStore
 
@@ -76,6 +76,32 @@ class SetPerformanceControl(RevisionTarget):
 class SetPauseBehavior(RevisionTarget):
     action: Literal["setPauseBehavior"] = "setPauseBehavior"
     behavior: PauseBehavior
+
+
+class MovementResponseTuning(Contract):
+    core_falloff: Number
+    snap: Number
+    phase_depth: Number
+    pluck_enabled: bool
+    attack_ms: Number
+    tail_ms: Number
+    impulse_threshold: Number
+
+
+class SetMovementResponse(RevisionTarget):
+    action: Literal["setMovementResponse"] = "setMovementResponse"
+    settings: MovementResponseTuning
+
+
+class SetZoneResponse(RevisionTarget):
+    action: Literal["setZoneResponse"] = "setZoneResponse"
+    zone: int = Field(ge=1, le=6)
+    settings: ZoneSettings
+
+
+class SetBodyVolume(RevisionTarget):
+    action: Literal["setBodyVolume"] = "setBodyVolume"
+    settings: BodyVolumeSettings
 
 
 class ApplyMacro(RevisionTarget):
@@ -282,7 +308,7 @@ class MarkPerformance(SessionTarget):
     target: MarkObservation
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetVoiceTimbre | SetOutputGain | SetShaperOutput | SetPerformanceControl |
-                    SetPauseBehavior | ApplyMacro | History |
+                    SetPauseBehavior | SetMovementResponse | SetZoneResponse | SetBodyVolume | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
                     StartCapture | StopCapture | RecoverTake | PrepareTakePreview | CancelTakeExport | SelectPreparedTake | SaveTakeProfile |
@@ -326,6 +352,8 @@ def controls_state(state):
             "expression", "transient_mix", "fundamental_hz",
             "expression_window_s", "transient_decay_s", "release_ms", "pause_behavior",
         )},
+        "response": preset["response"],
+        "body_volume": preset["body_volume"],
         "macros": [{key: macro[key] for key in ("id", "label", "value")} for macro in preset["macros"]],
         "voices": [{key: voice[key] for key in (
             "id", "label", "gain", "muted", "solo", "ratio", "detune", "phase_deg", "pan", "shape",
@@ -497,6 +525,12 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         document[command.control] = command.value
     elif isinstance(command, SetPauseBehavior):
         document["pause_behavior"] = command.behavior
+    elif isinstance(command, SetMovementResponse):
+        document["response"].update(command.settings.model_dump())
+    elif isinstance(command, SetZoneResponse):
+        document["response"]["zones"][command.zone - 1] = command.settings.model_dump()
+    elif isinstance(command, SetBodyVolume):
+        document["body_volume"] = command.settings.model_dump()
     else:
         voice = next((voice for voice in document["voices"] if voice["id"] == command.voice), None)
         if voice is None:

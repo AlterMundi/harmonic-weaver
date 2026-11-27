@@ -79,10 +79,13 @@ async def project(websocket: WebSocket, local_request, surface_id, read, interva
 
 
 def event_stream(surface_id, read, interval, *, model_key=None):
+    def event(messages):
+        return "data: " + json.dumps(messages, ensure_ascii=False, separators=(",", ":")) + "\n\n"
+
     async def events():
         previous = await asyncio.to_thread(read)
         heartbeat = asyncio.get_running_loop().time() + 5
-        yield "data: " + json.dumps([initial_message(surface_id, *previous)]) + "\n\n"
+        yield event([initial_message(surface_id, *previous)])
         while True:
             await asyncio.sleep(interval)
             current = await asyncio.to_thread(read)
@@ -90,7 +93,7 @@ def event_stream(surface_id, read, interval, *, model_key=None):
             previous = current
             now = asyncio.get_running_loop().time()
             if messages:
-                yield "data: " + json.dumps(messages) + "\n\n"
+                yield event(messages)
             elif now >= heartbeat:
                 yield ": keepalive\n\n"
             else:

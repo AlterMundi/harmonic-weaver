@@ -149,6 +149,22 @@ confirmed the expected frequency offset. The Lab suite passed 43 tests and
 the Holodeck native model passed six. Installation of the Lab, receiver,
 gateway and Holodeck changes is pending.
 
+## Weaver movement response
+
+**Respuesta al movimiento** exposes the global impulse and phase controls,
+the six zones and the arm-aperture volume configuration. Each group applies
+as a separate revisioned operation. A zone update leaves the other zones
+untouched. General response preserves the zone settings. The preset rejects
+invalid arm limits. The aperture readout uses confirmed observations from
+the existing runtime. Opening the worktable does not start tracking.
+
+The focused Three.js fixture changed zone 2 sensitivity and selected the
+sustained-sound aperture mode. The web projection received the confirmed
+zone value and the Lab held the same preset. Compact UTF-8 event encoding
+keeps a 32-voice Unicode projection inside the receiving transport budget.
+The fixture used no camera or audio device. Installation and a live
+tracking session on Legion remain pending.
+
 ## HarMoCAP capture and export profiles
 
 The qualified HarMoCAP source projects the existing capture-profile library

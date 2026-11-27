@@ -370,6 +370,38 @@ def test_weaver_voice_timbre_uses_verified_voice_and_preset_revision(tmp_path):
             )
 
 
+def test_weaver_movement_controls_share_the_preset_and_validate_zone_and_pose(tmp_path):
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        with client.websocket_connect("ws://127.0.0.1/api/a2ui/weaver/live") as peer:
+            initial = peer.receive_json()[0]["createSurface"]["dataModel"]
+            revision = initial["revision"]
+            response = initial["movementResponse"]
+            settings = {key: value for key, value in response.items() if key != "zones"}
+            assert action(client, "setMovementResponse", "apply_movement_response", revision,
+                          settings=response).status_code == 422
+            assert action(client, "setMovementResponse", "apply_movement_response", revision,
+                          settings={**settings, "attack_ms": 140, "pluck_enabled": False}).status_code == 200
+            current = peer.receive_json()[0]["updateDataModel"]["value"]["movementResponse"]
+            assert current == {**response, "attack_ms": 140, "pluck_enabled": False}
+            zone = {**response["zones"][1], "sensitivity": 3}
+            assert action(client, "setZoneResponse", "apply_movement_zone_1", revision + 1,
+                          zone=2, settings=zone).status_code == 422
+            assert action(client, "setZoneResponse", "apply_movement_zone_2", revision,
+                          zone=2, settings=zone).status_code == 409
+            assert action(client, "setZoneResponse", "apply_movement_zone_2", revision + 1,
+                          zone=2, settings=zone).status_code == 200
+            updated = peer.receive_json()[0]["updateDataModel"]["value"]["movementResponse"]
+            assert updated["zones"] == [response["zones"][0], zone, *response["zones"][2:]]
+            desired = dict(mode=["pose"], enabled=True, smoothing_s=.2, closed_ratio=1.4, open_ratio=3.1)
+            assert action(client, "setBodyVolume", "apply_body_volume", revision + 2,
+                          **{**desired, "open_ratio": 1}).status_code == 422
+            assert action(client, "setBodyVolume", "apply_body_volume", revision + 2, **desired).status_code == 200
+            volume = {**desired, "mode": "pose"}
+            assert peer.receive_json()[0]["updateDataModel"]["value"]["bodyVolume"] == volume
+            preset = client.get("/api/state").json()["preset"]
+            assert preset["body_volume"] == volume and preset["response"] == updated
+
+
 def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
     from pathlib import Path
     from time import sleep

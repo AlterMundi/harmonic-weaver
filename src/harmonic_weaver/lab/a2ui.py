@@ -7,7 +7,7 @@ from pydantic import AwareDatetime, Field, ValidationError
 
 from ..a2ui_transport import event_stream, initial_message, local_request, path, project
 from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS, SPATIALIZER_MIX_CONTROLS
-from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Identifier, Number, Preset
+from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, BodyVolumeSettings, Contract, Identifier, Number, Preset, ZoneSettings
 from .media import INBOX_FILE_LIMIT
 from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain, SetShaperOutput,
@@ -15,6 +15,7 @@ from .controls import (
     StartHostCamera, StartIndexedCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, RecoverTake, PrepareTakePreview, CancelTakeExport,
     CaptureProfileEdition, SelectPreparedTake, SaveTakeProfile, PerformanceControl, PauseBehavior, SetPauseBehavior,
+    MovementResponseTuning, SetMovementResponse, SetZoneResponse, SetBodyVolume,
     CopyTakeExport, VerifyTakeCopy,
     ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl, MarkPerformance, MarkObservation,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
@@ -86,6 +87,29 @@ class VoiceTimbreContext(Contract):
     phase_deg: Number
     pan: Number
     shape: Number
+
+
+class MovementResponseContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0, strict=True)
+    settings: MovementResponseTuning
+
+
+class ZoneResponseContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0, strict=True)
+    zone: int = Field(ge=1, le=6)
+    settings: ZoneSettings
+
+
+class BodyVolumeContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0, strict=True)
+    enabled: bool
+    mode: list[Literal["scale", "pose"]] = Field(min_length=1, max_length=1)
+    closed_ratio: Number
+    open_ratio: Number
+    smoothing_s: Number
 
 
 class MacroContext(Contract):
@@ -239,12 +263,14 @@ class Action(Contract):
                   "startHostCamera", "startIndexedCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
                   "startCapture", "stopCapture", "recoverTake", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
                   "selectPreparedTake", "saveTakeProfile", "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
-                  "setPerformanceControl", "setPauseBehavior", "applyMacro", "markPerformance", "setShaperOutput"]
+                  "setPerformanceControl", "setPauseBehavior", "setMovementResponse", "setZoneResponse",
+                  "setBodyVolume", "applyMacro", "markPerformance", "setShaperOutput"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
     timestamp: AwareDatetime = Field(strict=False)
     context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext |
-              PauseBehaviorContext | VoiceTimbreContext | MacroContext | MarkPerformanceContext | ShaperOutputContext |
+              PauseBehaviorContext | VoiceTimbreContext | MovementResponseContext | ZoneResponseContext | BodyVolumeContext |
+              MacroContext | MarkPerformanceContext | ShaperOutputContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | RecoverTakeContext | PrepareTakeContext | CopyExportContext |
@@ -393,6 +419,79 @@ def voice_timbre_controls(voices):
     return data, [
         {"id": "voice_timbre_title", "component": "Text", "text": "Timbre por voz"},
         {"id": "voice_timbre_tabs", "component": "Tabs", "tabs": tabs},
+        *components,
+    ]
+
+
+def movement_controls(controls, observation):
+    response, body = controls["response"], controls["body_volume"]
+    data = {"movementResponse": response, "bodyVolume": body, "bodyVolumeMode": [body["mode"]]}
+    tabs, components = [], []
+
+    def group(key, title, source, fields, extras=()):
+        tabs.append({"title": title, "child": key})
+        children = []
+        components.append({"id": key, "component": "Column", "children": children})
+        for name, label, low, high, steps in fields:
+            component = f"{key}_{name}"
+            children.append(component)
+            components.append({"id": component, "component": "Slider", "label": label,
+                               "min": low, "max": high, "steps": steps, "value": path(f"{source}/{name}")})
+        children.extend(item["id"] for item in extras)
+        components.extend(extras)
+        return children
+
+    general = group("movement_general", "Respuesta general", "movementResponse", (
+        ("core_falloff", "Atenuación hacia el centro", 0, 3, 300),
+        ("snap", "Respuesta al impulso", 0, 1, 100),
+        ("phase_depth", "Profundidad de fase (°)", 0, 180, 180),
+        ("attack_ms", "Ataque del pulso (ms)", 10, 500, 490),
+        ("tail_ms", "Caída del pulso (ms)", 50, 3000, 2950),
+        ("impulse_threshold", "Umbral de impulso", .01, 2, 199),
+    ), [{"id": "pluck_enabled", "component": "CheckBox", "label": "Pulsos de movimiento",
+         "value": path("movementResponse/pluck_enabled")}])
+    general.append("apply_movement_response")
+    components.extend(button("apply_movement_response", "Aplicar respuesta general", "setMovementResponse",
+                             settings={key: path(f"movementResponse/{key}") for key in MovementResponseTuning.model_fields}))
+
+    level = observation.get("level")
+    observed = observation.get("state") == "observed" and isinstance(level, (int, float)) and 0 <= level <= 1
+    volume = group("body_volume_response", "Apertura de brazos", "bodyVolume", (
+        ("closed_ratio", "Separación con brazos cerrados", 0, 10, 1000),
+        ("open_ratio", "Separación con brazos abiertos", .01, 10, 999),
+        ("smoothing_s", "Suavizado (s)", 0, 2, 200),
+    ), [
+        {"id": "body_volume_observed", "component": "Text",
+         "text": f"Apertura observada · {level:.0%}" if observed else "Sin puntos suficientes para medir la apertura"},
+        {"id": "body_volume_enabled", "component": "CheckBox", "label": "Controlar volumen con apertura",
+         "value": path("bodyVolume/enabled")},
+        {"id": "body_volume_mode", "component": "ChoicePicker", "label": "Respuesta a la apertura",
+         "variant": "mutuallyExclusive", "value": path("bodyVolumeMode"), "options": [
+             {"value": "scale", "label": "Ajusta el sonido del movimiento"},
+             {"value": "pose", "label": "Sostiene sonido al abrir"},
+         ]},
+    ])
+    volume.append("apply_body_volume")
+    components.extend(button("apply_body_volume", "Aplicar respuesta a la apertura", "setBodyVolume",
+                             mode=path("bodyVolumeMode"), **{key: path(f"bodyVolume/{key}") for key in (
+                                 "enabled", "closed_ratio", "open_ratio", "smoothing_s",
+                             )}))
+
+    for index in range(len(response["zones"])):
+        zone = index + 1
+        source = f"movementResponse/zones/{index}"
+        children = group(f"movement_zone_{zone}", f"Zona {zone}", source, (
+            ("sensitivity", "Sensibilidad", 0, 8, 800),
+            ("distance", "Distancia al centro", 0, 5, 500),
+            ("speed_range", "Rango de velocidad", .02, 10, 998),
+            ("accel_range", "Rango de aceleración", .1, 100, 999),
+        ))
+        apply = f"apply_movement_zone_{zone}"
+        children.append(apply)
+        components.extend(button(apply, f"Aplicar zona {zone}", "setZoneResponse", zone=zone, settings=path(source)))
+    return data, [
+        {"id": "movement_response_title", "component": "Text", "text": "Respuesta al movimiento"},
+        {"id": "movement_response_tabs", "component": "Tabs", "tabs": tabs},
         *components,
     ]
 
@@ -1072,6 +1171,10 @@ def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), 
     data["voiceTimbre"] = timbre
     components[0]["children"].extend(["voice_timbre_title", "voice_timbre_tabs"])
     components.extend(timbre_section)
+    motion, motion_section = movement_controls(controls, (state.get("runtime") or {}).get("body_volume") or {})
+    data.update(motion)
+    components[0]["children"].extend(["movement_response_title", "movement_response_tabs"])
+    components.extend(motion_section)
     preset_data, library = preset_controls(controls, presets)
     data.update(preset_data)
     components[0]["children"].append("preset_library")
@@ -1146,6 +1249,14 @@ def domain_command(action: Action):
         return SetPerformanceControl(**target, revision=context.revision, control=context.control, value=context.value)
     if isinstance(context, PauseBehaviorContext) and pair == ("setPauseBehavior", "apply_pause_behavior"):
         return SetPauseBehavior(**target, revision=context.revision, behavior=context.behavior[0])
+    if isinstance(context, MovementResponseContext) and pair == ("setMovementResponse", "apply_movement_response"):
+        return SetMovementResponse(**target, revision=context.revision, settings=context.settings)
+    if isinstance(context, ZoneResponseContext) and pair == ("setZoneResponse", f"apply_movement_zone_{context.zone}"):
+        return SetZoneResponse(**target, revision=context.revision, zone=context.zone, settings=context.settings)
+    if isinstance(context, BodyVolumeContext) and pair == ("setBodyVolume", "apply_body_volume"):
+        settings = BodyVolumeSettings.model_validate(context.model_dump(exclude={"sessionId", "revision", "mode"})
+                                                    | {"mode": context.mode[0]})
+        return SetBodyVolume(**target, revision=context.revision, settings=settings)
     if isinstance(context, VoiceTimbreContext) and pair == ("setVoiceTimbre", f"apply_voice_timbre_{context.voice}"):
         ratio = context.ratio
         if isinstance(ratio, str):
