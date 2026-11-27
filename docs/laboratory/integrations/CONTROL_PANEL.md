@@ -215,6 +215,20 @@ The installed JACK body session was kept running. An actual 206 with
 media and a paired Holodeck visit still require the body and Holodeck
 receiving releases. Browser uploads and numeric camera index fallback
 still use the native body lab.
+
+The staged body update combines the cumulative source patch against
+the installed overlay and the 20-file A2UI UI build. An isolated
+loopback process on Legion used the installed Python environment and
+served the exact UI hashes. Starting with no source, the typed actions
+prepared a synthetic video, opened it paused, returned a checked HTTP
+206 and reflected a native seek in the HarMoCAP surface. Neither audio
+nor camera was opened. The temporary source copy and process were
+retired. The normal body service and its current profile were
+preserved. The staged rollout retains the existing face assets and
+requires checking the exact source preimage before switching at the
+body lifecycle boundary. The isolated HTTP result does not establish
+live media routing through the fixed receiver.
+
 With a recent observation from the current camera, HarMoCAP selects and
 calibrates a tracked person through the same Lab runtime. Weaver reflects
 the current person and confirmed calibration. Changing camera, losing
@@ -231,7 +245,7 @@ lists incomplete and sound-only takes without offering a video operation
 for them. Preparing a confirmed video uses the existing single export
 worker and can reuse its verified preview. The action and cancel compare
 the observed job identity. Files, paths and browser destinations remain
-with the native Lab. The protected panel does not relay media bytes.
+with the native Lab. The protected panel does not relay recorded takes.
 Spatializer uses
 `?service=audio&projection=spatializer`. Only after observing a selected,
 projection-enabled receiver ready, the framed panel sends its same-origin
