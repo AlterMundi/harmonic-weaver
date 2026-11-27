@@ -480,6 +480,12 @@ class LaboratoryRuntime:
             self._expect_preset_body(source_revision, person_id, calibration_id)
             return self.store.save_preset_copy(name, expected_revision, calibration=self.calibration_snapshot())
 
+    def replace_saved_preset(self, preset_id, version, expected_revision, *, source_revision, person_id, calibration_id):
+        with self._source_lock, self._lock:
+            self._expect_preset_body(source_revision, person_id, calibration_id)
+            return self.store.replace_saved_preset(preset_id, version, expected_revision,
+                                                   calibration=self.calibration_snapshot())
+
     def apply_saved_preset(self, preset, expected_revision, calibration_policy, *, source_revision, person_id, calibration_id):
         with self._source_lock, self._lock:
             self._expect_preset_body(source_revision, person_id, calibration_id)

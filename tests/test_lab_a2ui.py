@@ -121,6 +121,34 @@ def test_preset_library_shares_native_choices_and_saves_a_copy(tmp_path):
         assert view()["dataModel"]["preset"] == "Ensayo"
         assert {row["name"] for row in client.get("/api/lab/controls").json()["saved_presets"]} == {"Ensayo", "Copia"}
 
+        current_selection = selection()
+        assert action(client, "setMaster", "apply_master", revision + 1, master=.54).status_code == 200
+        current_revision = revision + 2
+        assert send("replaceSavedPreset", "replace_saved_preset", revision + 1, selection=current_selection).status_code == 409
+        assert send("replaceSavedPreset", "replace_saved_preset", current_revision, selection=previous).status_code == 409
+        assert send("replaceSavedPreset", "replace_saved_preset", current_revision, selection=current_selection).status_code == 200
+        assert send("replaceSavedPreset", "replace_saved_preset", current_revision, selection=current_selection).status_code == 409
+        updated = client.get(f"/api/presets/{saved.id}").json()
+        assert (updated["master"], updated["name"], updated["id"]) == (.54, "Ensayo", saved.id)
+        assert view()["dataModel"]["revision"] == current_revision
+
+        edition = "/".join(selection()[0].split(":"))
+        files = "/api/a2ui/weaver/preset-file"
+        exported = client.get(f"{files}/{edition}")
+        assert exported.json() == updated and exported.headers["content-disposition"].startswith("attachment;")
+        assert client.get(f"{files}/" + "/".join(current_selection[0].split(":"))).status_code == 409
+        session = view()["dataModel"]["sessionId"]
+        payload = {**exported.json(), "name": "Importado", "master": .18}
+        assert client.post(files, params={"session_id":"stale"}, json=payload).status_code == 409
+        assert client.post(files, params={"session_id":session}, json=payload).status_code == 201
+        assert client.post(files, params={"session_id":session}, json=payload).status_code == 422
+        assert client.post(files, params={"session_id":session}, json={**payload, "master":9}).status_code == 422
+        assert client.post(files, params={"session_id":session}, content=b"x"*(256*1024+1),
+                           headers={"Content-Type":"application/json"}).status_code == 413
+        imported, = (row for row in client.get("/api/presets").json() if row["name"]=="Importado")
+        assert imported["id"] != saved.id and imported["master"] == .18
+        assert client.get("/api/state").json()["preset"]["master"] == .54
+
 
 def test_weaver_macros_and_performance_use_the_same_revision_and_native_mapping(tmp_path):
     from harmonic_weaver.lab.contracts import Macro, MacroTarget, Preset

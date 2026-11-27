@@ -1,25 +1,26 @@
 """A2UI 1.0 view of the same revisioned Weaver configuration used by the Lab."""
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, WebSocket
+from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import AwareDatetime, Field
+from pydantic import AwareDatetime, Field, ValidationError
 
 from ..a2ui_transport import event_stream, initial_message, local_request, path, project
 from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS, SPATIALIZER_MIX_CONTROLS
-from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
+from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Identifier, Number, Preset
 from .media import INBOX_FILE_LIMIT
 from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StartIndexedCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
     CopyTakeExport, VerifyTakeCopy,
-    ApplySavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl,
+    ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
 
 SURFACE = "weaver"
+PRESET_FILE_LIMIT = 256 * 1024
 ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
 TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "startIndexedCamera", "stopHostCamera",
@@ -48,8 +49,11 @@ class PresetContext(Contract):
     calibrationId: str = Field(max_length=128)
 
 
-class ApplyPresetContext(PresetContext):
+class SelectedPresetContext(PresetContext):
     selection: list[str] = Field(min_length=1, max_length=1)
+
+
+class ApplyPresetContext(SelectedPresetContext):
     policy: list[Literal["auto", "current", "saved"]] = Field(min_length=1, max_length=1)
 
 
@@ -181,11 +185,11 @@ class Action(Contract):
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
                   "startHostCamera", "startIndexedCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
                   "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
-                  "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "savePresetCopy", "setPerformanceControl", "applyMacro"]
+                  "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy", "setPerformanceControl", "applyMacro"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
     timestamp: AwareDatetime = Field(strict=False)
-    context: (ActionContext | ApplyPresetContext | CopyPresetContext | PerformanceContext | MacroContext |
+    context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext | MacroContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | PrepareTakeContext | CopyExportContext | VerifyCopyContext | CancelExportContext |
@@ -769,6 +773,9 @@ def preset_controls(controls, presets):
         section.extend(button("apply_saved_preset", "Aplicar preset", "applySavedPreset", **target,
                               selection=path("presetSelection"),
                               policy=path("presetCalibrationPolicy") if person else ["auto"]))
+        children.append("replace_saved_preset")
+        section.extend(button("replace_saved_preset", "Actualizar preset con los ajustes actuales", "replaceSavedPreset",
+                              **target, selection=path("presetSelection")))
     children.extend(["preset_copy_name", "save_preset_copy"])
     section.extend([
         {"id": "preset_copy_name", "component": "TextField", "label": "Nombre de la copia",
@@ -886,11 +893,15 @@ def domain_command(action: Action):
     if isinstance(context, PresetContext):
         target.update(revision=context.revision, source_revision=None if context.sourceRevision == -1 else context.sourceRevision,
                       person_id=context.personId or None, calibration_id=context.calibrationId or None)
-        if pair == ("applySavedPreset", "apply_saved_preset") and isinstance(context, ApplyPresetContext):
+        if isinstance(context, SelectedPresetContext):
             preset_id, separator, version = context.selection[0].partition(":")
             if not separator:
                 raise ValueError("Elegí un preset guardado.")
-            return ApplySavedPreset(**target, preset_id=preset_id, preset_version=version, calibration_policy=context.policy[0])
+            selected = {"preset_id": preset_id, "preset_version": version}
+            if pair == ("applySavedPreset", "apply_saved_preset") and isinstance(context, ApplyPresetContext):
+                return ApplySavedPreset(**target, **selected, calibration_policy=context.policy[0])
+            if pair == ("replaceSavedPreset", "replace_saved_preset") and type(context) is SelectedPresetContext:
+                return ReplaceSavedPreset(**target, **selected)
         if pair == ("savePresetCopy", "save_preset_copy") and isinstance(context, CopyPresetContext):
             return SavePresetCopy(**target, name=context.name)
         raise ValueError("El control no corresponde a la biblioteca de presets.")
@@ -1342,6 +1353,35 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
 
     for surface_id in ("weaver", "shaper", "harmocap"):
         mount_controls(surface_id)
+
+    @endpoints.get("/weaver/preset-file/{preset_id}/{version}")
+    def export_weaver_preset(preset_id: Identifier, version: str):
+        try:
+            preset = store.load(preset_id, expected_version=version)
+        except RevisionConflict:
+            raise HTTPException(409, "Cambió el preset guardado. Volvé a elegirlo antes de descargarlo.")
+        return JSONResponse(preset.model_dump(mode="json"), headers={
+            "Content-Disposition": f'attachment; filename="Weaver-{preset.id}.json"',
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        })
+
+    @endpoints.post("/weaver/preset-file", status_code=201)
+    async def import_weaver_preset(request: Request, session_id: str):
+        if request.headers.get("content-type") != "application/json":
+            raise HTTPException(415, "Elegí un archivo JSON de Weaver.")
+        payload = bytearray()
+        async for chunk in request.stream():
+            if len(payload) + len(chunk) > PRESET_FILE_LIMIT:
+                raise HTTPException(413, "El archivo del preset supera los 256 KiB.")
+            payload.extend(chunk)
+        if store.state.session_id != session_id:
+            raise HTTPException(409, "Cambió la sesión. Volvé a elegir el archivo.")
+        try:
+            preset = Preset.model_validate_json(payload)
+        except ValidationError:
+            raise HTTPException(422, "El archivo no contiene un preset válido de Weaver.")
+        imported = store.import_preset_copy(preset)
+        return {"name": imported["name"]}
 
     @endpoints.get("/rostro")
     def read_face():

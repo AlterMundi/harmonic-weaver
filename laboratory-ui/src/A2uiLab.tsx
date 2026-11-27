@@ -190,6 +190,74 @@ function HarMoCAPUpload({surface}: {surface: LabSurface}) {
   </form>;
 }
 
+function PresetFiles({surface}: {surface: LabSurface}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [session, setSession] = useState("");
+  const [file, setFile] = useState<File>();
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const request = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    const preset = surface.dataModel.subscribe<string[]>("/presetSelection", value => setSelected(value ?? []));
+    const active = surface.dataModel.subscribe<string>("/sessionId", value => setSession(value ?? ""));
+    setSelected(preset.value ?? []);
+    setSession(active.value ?? "");
+    return () => {
+      preset.unsubscribe();
+      active.unsubscribe();
+      request.current?.abort();
+    };
+  }, [surface]);
+  useEffect(() => {
+    setFile(undefined);
+    if (input.current) input.current.value = "";
+  }, [session]);
+  const match = /^([a-z0-9][a-z0-9_-]{0,79}):([a-f0-9]{64})$/.exec(selected[0] ?? "");
+  const endpoint = a2uiBase + "weaver/preset-file";
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!session || !file || request.current) return;
+    if (!file.size || file.size > 256 * 1024) {
+      setStatus("Elegí un JSON de hasta 256 KiB.");
+      return;
+    }
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setStatus("");
+    try {
+      const response = await fetch(endpoint + "?" + new URLSearchParams({session_id: session}), {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: file, signal: controller.signal,
+      });
+      const result = await response.json();
+      if (response.status === 201) {
+        setStatus(`Preset guardado · ${result.name}`);
+        setFile(undefined);
+        if (input.current) input.current.value = "";
+      } else if (response.status === 409) {
+        setStatus("Cambió la sesión. Volvé a elegir el archivo.");
+      } else {
+        setStatus(typeof result.detail === "string" ? result.detail : "No se pudo guardar el preset.");
+      }
+    } catch {
+      if (!controller.signal.aborted) setStatus("No se pudo confirmar si se guardó el preset. Revisá la lista.");
+    } finally {
+      request.current = undefined;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  return <form aria-label="Archivos de presets" onSubmit={submit}>
+    {match && <a href={`${endpoint}/${match[1]}/${match[2]}`}>Descargar preset seleccionado</a>}
+    <label>Archivo de preset{" "}
+      <input ref={input} type="file" accept="application/json,.json" disabled={busy}
+        onChange={event => {setFile(event.target.files?.[0]); setStatus("");}} />
+    </label>
+    <button disabled={!session || !file || busy}>Importar preset</button>
+    <p role="status">{status}</p>
+  </form>;
+}
+
 function Lab() {
   const [surface, setSurface] = useState<LabSurface>();
   const [online, setOnline] = useState(false);
@@ -287,6 +355,7 @@ function Lab() {
       {mainSurface === "harmocap" && surface && online && <HarMoCAPPreview surface={surface} />}
       {mainSurface === "harmocap" && surface && online && <PreparedTakeReview surface={surface} selection={take} clear={clearTake} />}
       {mainSurface === "harmocap" && surface && online && <HarMoCAPUpload surface={surface} />}
+      {mainSurface === "weaver" && surface && online && <PresetFiles surface={surface} />}
       <section aria-label={`Controles de ${name}`} aria-busy={pending} inert={pending || !online}>
         {surface && <LabSurfaceView surface={surface} />}
       </section>

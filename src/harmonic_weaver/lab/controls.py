@@ -64,11 +64,18 @@ class PresetTarget(RevisionTarget):
     calibration_id: str | None = Field(max_length=128)
 
 
-class ApplySavedPreset(PresetTarget):
-    action: Literal["applySavedPreset"] = "applySavedPreset"
+class SavedPresetTarget(PresetTarget):
     preset_id: Identifier
     preset_version: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class ApplySavedPreset(SavedPresetTarget):
+    action: Literal["applySavedPreset"] = "applySavedPreset"
     calibration_policy: Literal["auto", "current", "saved"]
+
+
+class ReplaceSavedPreset(SavedPresetTarget):
+    action: Literal["replaceSavedPreset"] = "replaceSavedPreset"
 
 
 class SavePresetCopy(PresetTarget):
@@ -205,7 +212,7 @@ Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | 
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
                     StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport | CopyTakeExport | VerifyTakeCopy |
-                    ApplySavedPreset | SavePresetCopy,
+                    ApplySavedPreset | ReplaceSavedPreset | SavePresetCopy,
                     Field(discriminator="action")]
 
 
@@ -280,6 +287,11 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
             if runtime is not None:
                 return runtime.save_preset_copy(command.name, command.revision, **body)
             return store.save_preset_copy(command.name, command.revision)
+        if isinstance(command, ReplaceSavedPreset):
+            args = (command.preset_id, command.preset_version, command.revision)
+            if runtime is not None:
+                return runtime.replace_saved_preset(*args, **body)
+            return store.replace_saved_preset(*args)
         preset = store.load(command.preset_id, expected_version=command.preset_version)
         if runtime is not None:
             return runtime.apply_saved_preset(preset, command.revision, command.calibration_policy, **body)

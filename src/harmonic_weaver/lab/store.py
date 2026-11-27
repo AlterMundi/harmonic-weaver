@@ -260,11 +260,13 @@ class SessionStore:
                 self._preset_choices = sorted(choices, key=lambda p: (not p["favorite"], p["name"].casefold()))
             return [choice.copy() for choice in self._preset_choices[:64]]
 
-    def save(self, preset: Preset, *, overwrite=False, expected_revision=None):
+    def save(self, preset: Preset, *, overwrite=False, expected_revision=None, replace_version=None):
         self._prepare(preset)
         with self._lock, self._db:
             if expected_revision is not None and expected_revision != self.state.desired_revision:
                 raise RevisionConflict("La configuración cambió antes de guardar el preset.")
+            if replace_version is not None:
+                self.load(preset.id, expected_version=replace_version)
             name = preset.name.strip().casefold()
             matching = []
             for ident,payload in self._db.execute("SELECT id,payload FROM presets"):
@@ -272,7 +274,7 @@ class SessionStore:
                 if saved["name"].strip().casefold() == name:
                     matching.append((ident,saved))
             other = [ident for ident,_ in matching if ident != preset.id]
-            if other and not overwrite:
+            if other and not overwrite and replace_version is None:
                 raise ValueError("Ya existe un preset con ese nombre. Confirmá sobrescribirlo o elegí otro nombre.")
             if matching and overwrite:
                 if preset.id not in {ident for ident,_ in matching}:
@@ -302,6 +304,22 @@ class SessionStore:
         if calibration is not _CONFIGURATION_CALIBRATION:
             copy.calibration = calibration
         return self.save(copy, expected_revision=expected_revision)
+
+    def replace_saved_preset(self, preset_id, version, expected_revision, *, calibration=_CONFIGURATION_CALIBRATION):
+        saved = self.load(preset_id, expected_version=version)
+        current, revision, _ = self.configuration()
+        if revision != expected_revision:
+            raise RevisionConflict("La configuración cambió antes de guardar el preset.")
+        replacement = current.model_copy(update={"id": saved.id, "name": saved.name, "favorite": saved.favorite})
+        if calibration is not _CONFIGURATION_CALIBRATION:
+            replacement.calibration = calibration
+        return self.save(replacement, expected_revision=expected_revision, replace_version=version)
+
+    def import_preset_copy(self, preset: Preset):
+        name = preset.name.strip()
+        if not name:
+            raise ValueError("El archivo debe tener un nombre de preset.")
+        return self.save(preset.model_copy(update={"id": uuid4().hex, "name": name}))
 
     def load(self, preset_id, *, expected_version=None):
         with self._lock:
