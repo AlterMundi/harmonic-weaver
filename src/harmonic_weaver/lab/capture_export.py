@@ -11,6 +11,10 @@ from pydantic import Field
 from .contracts import Contract, Number, VisualSettings
 from .cache import atomic_json, sha256_file
 from .capture_timeline import frame_plan
+from .capture import take_has_video
+from .store import RevisionConflict
+
+_UNSPECIFIED_EXPORT = object()
 
 
 class ExportSettings(Contract):
@@ -240,6 +244,7 @@ class CaptureExports:
         self.lock=threading.Lock()
         self.jobs={}
         self.verified={}
+        self.preview_takes=set()
         for capture in captures.list():
             root=Path(capture['directory'])/'exports'
             if not root.exists(): continue
@@ -252,6 +257,8 @@ class CaptureExports:
                         atomic_json(folder/'manifest.json',report)
                     job={**report,'id':folder.name,'capture_id':capture['id'],'directory':str(folder)}
                     self.jobs[folder.name]=job
+                    if self._ready_preview(job):
+                        self.preview_takes.add(capture['id'])
                 except (OSError,ValueError,KeyError): continue
 
     def list(self):
@@ -277,9 +284,18 @@ class CaptureExports:
                 self.verified[fingerprint]=expected
         return path
 
-    def start(self,ident,settings):
+    @staticmethod
+    def _ready_preview(job):
+        return job["status"] == "complete" and (job.get("preview") or {}).get("status") == "complete"
+
+    def _expect_export(self, ident):
+        if ident is not _UNSPECIFIED_EXPORT and ident != self.job.get("id"):
+            raise RevisionConflict("Cambió la preparación de video del laboratorio.")
+
+    def start(self,ident,settings, *, expected_export_id=_UNSPECIFIED_EXPORT, reuse_preview=False):
         settings=ExportSettings.model_validate(settings)
         with self.lock:
+            self._expect_export(expected_export_id)
             if self.thread and self.thread.is_alive():raise ValueError('Ya hay una exportación activa')
             jobs={j['id']:j for j in self.captures.list()}
             if ident not in jobs:raise ValueError('Elegí una captura conocida')
@@ -287,6 +303,19 @@ class CaptureExports:
                 from .capture_recovered_input import recovered_input
                 recovered_input(jobs[ident])
             elif jobs[ident]['status']!='complete':raise ValueError('Elegí una captura completa')
+            if reuse_preview:
+                if not take_has_video(jobs[ident]) or (jobs[ident].get("shaper") or {}).get("status") != "complete":
+                    raise ValueError("Esta toma todavía no tiene video y sonido confirmados para preparar.")
+                for previous in reversed(self.jobs.values()):
+                    if (previous["capture_id"] == ident and self._ready_preview(previous)
+                            and previous.get("settings") == settings.model_dump()):
+                        try:
+                            self.artifact(previous["id"], "preview.mp4")
+                        except (OSError, ValueError):
+                            continue
+                        self.job = previous
+                        self.cancelled.clear()
+                        return self.snapshot()
             manifest=jobs[ident];export_id=uuid4().hex;folder=Path(manifest['directory'])/'exports'/export_id
             self.job={'id':export_id,'status':'rendering','capture_id':ident,'directory':str(folder),'frames':0}
             self.jobs[export_id]=self.job
@@ -296,6 +325,9 @@ class CaptureExports:
                     report=render_capture(manifest,folder,settings,cancelled=self.cancelled,
                                           progress=lambda count:self.job.update(frames=count))
                     self.job.update(report)
+                    if self._ready_preview(self.job):
+                        with self.lock:
+                            self.preview_takes.add(ident)
                 except Exception as exc:
                     self.job.update(status='failed',error=str(exc))
                     if folder.exists() and not (folder/'manifest.json').exists():
@@ -305,7 +337,23 @@ class CaptureExports:
             return self.snapshot()
 
     def snapshot(self):return json.loads(json.dumps(dict(self.job)))
-    def cancel(self):self.cancelled.set();return self.snapshot()
+
+    def cancel(self, *, expected_export_id=_UNSPECIFIED_EXPORT):
+        with self.lock:
+            self._expect_export(expected_export_id)
+            if self.job["status"] == "rendering":
+                self.cancelled.set()
+            return self.snapshot()
+
+    def projection(self, take_ids):
+        with self.lock:
+            status = self.job["status"]
+            if self.cancelled.is_set() and status in {"rendering", "failed"}:
+                status = "cancelling" if status == "rendering" else "cancelled"
+            if status == "complete" and not self._ready_preview(self.job):
+                status = "mkv_ready"
+            return {"id": self.job.get("id"), "take_id": self.job.get("capture_id"), "status": status,
+                    "ready_take_ids": [ident for ident in take_ids if ident in self.preview_takes]}
     def close(self):
         self.cancelled.set()
         if self.thread:self.thread.join()

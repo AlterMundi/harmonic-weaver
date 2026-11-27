@@ -1,4 +1,6 @@
 """Explicit audio/journal capture with separately opted-in processed camera previews."""
+from collections import deque
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import threading
@@ -29,6 +31,18 @@ def capture_availability(state):
         return "video"
     return "source_unavailable"
 
+
+def take_source(job):
+    return ((job.get("initial_source_identity") or {}).get("kind")
+            or ((job.get("initial") or {}).get("state", {}).get("source") or {}).get("kind"))
+
+
+def take_has_video(job):
+    if (job.get("settings") or {}).get("record_camera"):
+        return (job.get("camera") or {}).get("written_frames", 0) > 0
+    return take_source(job) == "video"
+
+
 class CaptureSettings(Contract):
     max_seconds: Number = Field(default=120,ge=.1,le=3600)
     queue_blocks: int = Field(default=128,ge=4,le=1024)
@@ -53,6 +67,7 @@ class CaptureSession:
         self.recovery_job={'status':'idle'}
         self.job=None
         self.jobs={}
+        times = {}
         for folder in sorted(self.root.iterdir()):
             if (folder/'manifest.json').is_file():
                 try:
@@ -70,8 +85,12 @@ class CaptureSession:
                                 atomic_json(recovery_path,recovery)
                             job['recovery']=recovery
                         except (OSError,ValueError): pass
+                    created = job.get('created_at') or (folder/'manifest.json').stat().st_mtime
                     self.jobs[job['id']]=job
+                    times[job['id']] = created
                 except (OSError,ValueError,KeyError): pass
+        self.recent = deque(sorted(times, key=times.get, reverse=True)[:12], maxlen=12)
+        self.take_times = {ident: times[ident] for ident in self.recent}
 
     def _boundary(self):
         if hasattr(self.runtime,'capture_boundary'): return self.runtime.capture_boundary()
@@ -96,13 +115,17 @@ class CaptureSession:
                 boundary = self._boundary()
             self.job=dict(schema_version=1,id=ident,status='starting',error=None,settings=settings.model_dump(),
                 directory=str(folder),owner='weaver_'+ident,shaper=None,events=0,timeline_rows=0,
-                initial=boundary,code={'weaver':code},requested_monotonic_s=time.monotonic(),
+                initial=boundary,code={'weaver':code},requested_monotonic_s=time.monotonic(),created_at=time.time(),
                 stages={'audio':'Shaper post_shape_master_soft_limiter','video':'processed_camera_preview_opt_in' if settings.record_camera else 'not_recorded'},
                 limits=['Camera preview pixels only after explicit opt-in; file video referenced in place','Timeline is sampled, events are committed journal entries',
                         'Warm model/router state is not serialized: no exact recomputation claim',
                         'DAC timestamps are backend reports, not audiovisual latency measurements'])
             self.jobs[ident]=self.job
             atomic_json(folder/'manifest.json',self.job)
+            if len(self.recent) == self.recent.maxlen:
+                self.take_times.pop(self.recent[-1])
+            self.recent.appendleft(ident)
+            self.take_times[ident] = self.job["created_at"]
             self.stop_event.clear()
             self.thread=threading.Thread(target=self._record,args=(settings,boundary['cursor']),daemon=True,name='lab-capture')
             self.thread.start()
@@ -303,6 +326,24 @@ class CaptureSession:
     def recording_active(self):
         job = self.job
         return job is not None and job["status"] in {"starting", "recording", "stopping"}
+
+    def recent_takes(self):
+        with self.lock:
+            takes = []
+            for ident in self.recent:
+                job = self.jobs[ident]
+                source = {"camera": "Cámara", "video": "Video"}.get(take_source(job), "Sesión")
+                date = datetime.fromtimestamp(self.take_times[ident], tz=timezone.utc)
+                video = take_has_video(job)
+                status = job["status"]
+                if (job is self.job and self.thread and self.thread.is_alive()
+                        and (status == "complete" or self.stop_event.is_set())):
+                    status = "stopping"
+                takes.append({"id": ident, "label": f"{source} · {date:%d/%m/%Y %H:%M:%S} UTC",
+                              "status": status, "has_video": video,
+                              "can_export": status == "complete" and video
+                                  and (job.get("shaper") or {}).get("status") == "complete"})
+            return takes
 
     def list(self):
         return [json.loads(json.dumps(dict(j))) for j in list(self.jobs.values())]

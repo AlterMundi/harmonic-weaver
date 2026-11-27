@@ -118,6 +118,17 @@ class StopCapture(SessionTarget):
     capture_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
+class PrepareTakePreview(SessionTarget):
+    action: Literal["prepareTakePreview"] = "prepareTakePreview"
+    take_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    previous_export_id: str | None = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class CancelTakeExport(SessionTarget):
+    action: Literal["cancelTakeExport"] = "cancelTakeExport"
+    export_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class SetFaceFundamental(RevisionTarget):
     action: Literal["setFaceFundamental"] = "setFaceFundamental"
     fundamental_hz: Number = Field(ge=FACE_HOME_HZ, le=FACE_MAX_HZ)
@@ -126,7 +137,7 @@ class SetFaceFundamental(RevisionTarget):
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource |
                     StartHostCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson |
-                    StartCapture | StopCapture,
+                    StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport,
                     Field(discriminator="action")]
 
 
@@ -170,9 +181,19 @@ def controls_state(state):
     }
 
 
-def apply_control(store: SessionStore, command: Command, runtime=None, *, host_camera=None, capture=None):
+def apply_control(store: SessionStore, command: Command, runtime=None, *, host_camera=None, capture=None, exports=None):
     if command.session_id != store.state.session_id:
         raise RevisionConflict("La sesión de laboratorio cambió.")
+    if isinstance(command, (PrepareTakePreview, CancelTakeExport)):
+        if capture is None or exports is None:
+            raise ValueError("La preparación de video no está disponible.")
+        if isinstance(command, CancelTakeExport):
+            return exports.cancel(expected_export_id=command.export_id)
+        with capture.lock:
+            if capture.recording_active():
+                raise ValueError("Terminá la toma en curso antes de preparar el video.")
+            return exports.start(command.take_id, {"browser_preview": True}, reuse_preview=True,
+                                 expected_export_id=command.previous_export_id)
     if isinstance(command, (StartCapture, StopCapture)):
         if capture is None:
             raise ValueError("La grabación del laboratorio no está disponible.")

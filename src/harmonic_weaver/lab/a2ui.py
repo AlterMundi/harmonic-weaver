@@ -11,7 +11,7 @@ from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
 from .controls import (
     CalibrateVideo, History, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StopHostCamera,
-    SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture,
+    SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
     SpatializerChange, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
@@ -20,7 +20,8 @@ SURFACE = "weaver"
 ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
 TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "stopHostCamera",
-                    "selectCameraPerson", "calibrateCameraPerson", "startCapture", "stopCapture"}
+                    "selectCameraPerson", "calibrateCameraPerson", "startCapture", "stopCapture",
+                    "prepareTakePreview", "cancelTakeExport"}
 HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", *TRACKING_ACTIONS}
 OPERATIONS = {"apply_master": "setMaster", "apply_output": "setOutputGain", "undo": "undo", "redo": "redo"}
 
@@ -99,17 +100,28 @@ class StopCaptureContext(Contract):
     captureId: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
+class PrepareTakeContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    selectedTake: list[str] = Field(min_length=1, max_length=1)
+    previousExportId: str = Field(max_length=32)
+
+
+class CancelExportContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    exportId: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class Action(Contract):
     name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
                   "startHostCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
-                  "startCapture", "stopCapture"]
+                  "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
     context: (ActionContext | VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | SelectCameraContext | CalibrateCameraContext |
-              StartCaptureContext | StopCaptureContext | SourceContext)
+              StartCaptureContext | StopCaptureContext | PrepareTakeContext | CancelExportContext | SourceContext)
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -391,6 +403,58 @@ def capture_controls(capture):
     return data, section
 
 
+TAKE_STATUS = {"starting": "Preparando", "recording": "En curso", "stopping": "Guardando",
+               "failed": "Incompleta", "interrupted": "Interrumpida"}
+EXPORT_STATUS = {"rendering": "Preparando el video…", "cancelling": "Cancelando la preparación…",
+                 "complete": "Video MP4 listo. Podés reproducirlo o descargarlo en Tomas del laboratorio corporal.",
+                 "mkv_ready": "El archivo MKV está listo. Si pediste MP4, revisá su estado en Tomas.",
+                 "failed": "No se pudo preparar el video. La toma original sigue en el equipo.",
+                 "cancelled": "Preparación cancelada. La toma original sigue en el equipo."}
+
+
+def take_controls(takes, export, recording):
+    children = ["takes_title"]
+    section = [{"id": "takes", "component": "Column", "children": children},
+               {"id": "takes_title", "component": "Text", "text": "Tomas recientes"}]
+    data = {"exportId": export["id"] or "", "exportStatus": EXPORT_STATUS.get(export["status"], "")}
+    available = []
+    export_take = None
+    for index, take in enumerate(takes, 1):
+        ready = take["id"] in export["ready_take_ids"]
+        label = take["label"]
+        if take["id"] == export["take_id"]:
+            export_take = label
+        status = TAKE_STATUS.get(take["status"], "MP4 listo" if ready else "Guardada" if take["has_video"] else "Guardada sin imagen")
+        if take["can_export"]:
+            available.append({"label": label, "value": take["id"]})
+        component_id = f"take_{index}"
+        children.append(component_id)
+        section.append({"id": component_id, "component": "Text", "text": f"{label} · {status}"})
+    if not takes:
+        children.append("no_takes")
+        section.append({"id": "no_takes", "component": "Text", "text": "Todavía no hay tomas en este equipo."})
+    if data["exportStatus"]:
+        children.append("export_status")
+        section.append({"id": "export_status", "component": "Text", "text": path("exportStatus")})
+        if export_take:
+            children.append("export_take")
+            section.append({"id": "export_take", "component": "Text", "text": export_take})
+    if export["status"] == "rendering":
+        children.append("cancel_export")
+        section.extend(button("cancel_export", "Cancelar preparación", "cancelTakeExport", revision=False,
+                              sessionId=path("sessionId"), exportId=path("exportId")))
+    elif available and not recording and export["status"] != "cancelling":
+        data["selectedTake"] = [available[0]["value"]] if len(available) == 1 else []
+        children.extend(["take_choice", "prepare_preview"])
+        section.extend([
+            {"id": "take_choice", "component": "ChoicePicker", "label": "Toma para preparar como MP4",
+             "variant": "mutuallyExclusive", "value": path("selectedTake"), "options": available},
+            *button("prepare_preview", "Preparar MP4", "prepareTakePreview", revision=False,
+                    sessionId=path("sessionId"), selectedTake=path("selectedTake"), previousExportId=path("exportId")),
+        ])
+    return data, section
+
+
 def tracking_surface(state, tracked_sources, camera, capture):
     source = state.get("source") or {}
     job = source.get("job") or {}
@@ -432,6 +496,12 @@ def tracking_surface(state, tracked_sources, camera, capture):
         data.update(capture_data)
         components.extend(section)
         children.append("recording")
+        if "takes" in capture:
+            take_data, section = take_controls(capture["takes"], capture["export"],
+                                                capture["status"] in {"starting", "recording", "stopping"})
+            data.update(take_data)
+            components.extend(section)
+            children.append("takes")
     children.append("source_operator")
     components.append({"id": "source_operator", "component": "Text",
                        "text": "Para preparar otro video, abrí el laboratorio corporal del equipo."})
@@ -546,6 +616,11 @@ def update_messages(data, components, surface_id):
 def domain_command(action: Action):
     context = action.context
     target = {"session_id": context.sessionId}
+    pair = action.name, action.sourceComponentId
+    if pair == ("prepareTakePreview", "prepare_preview") and isinstance(context, PrepareTakeContext):
+        return PrepareTakePreview(**target, take_id=context.selectedTake[0], previous_export_id=context.previousExportId or None)
+    if pair == ("cancelTakeExport", "cancel_export") and isinstance(context, CancelExportContext):
+        return CancelTakeExport(**target, export_id=context.exportId)
     if isinstance(context, StopCaptureContext):
         if (action.name, action.sourceComponentId) != ("stopCapture", "stop_capture"):
             raise ValueError("El control no corresponde a esta grabación.")
@@ -556,7 +631,6 @@ def domain_command(action: Action):
         return SelectTrackedSource(**target, source_revision=context.sourceRevision, job_id=context.selectedJob[0])
     if isinstance(context, SourceContext):
         target["source_revision"] = context.sourceRevision
-        pair = action.name, action.sourceComponentId
         if pair == ("startCapture", "start_capture") and isinstance(context, StartCaptureContext):
             return StartCapture(**target, previous_capture_id=context.previousCaptureId or None,
                                 max_seconds=int(context.duration[0]), record_camera=context.recordCamera)
@@ -737,7 +811,7 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
 
 
 def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None, local_request,
-           runtime=None, spatializer_write=False, *, host_camera=None, capture=None):
+           runtime=None, spatializer_write=False, *, host_camera=None, capture=None, exports=None):
     endpoints = APIRouter()
     native = APIRouter()
 
@@ -754,6 +828,9 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                     camera = host_camera.projection(source)
             if capture is not None and surface_id in {"weaver", "harmocap"}:
                 recording = capture.projection(state)
+                if exports is not None and surface_id == "harmocap":
+                    recording["takes"] = capture.recent_takes()
+                    recording["export"] = exports.projection(take["id"] for take in recording["takes"])
             return surface(state, surface_id, tracked_sources=choices, camera=camera, capture=recording)
 
         @endpoints.get(f"/{surface_id}")
@@ -777,7 +854,7 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                     or (action.name in TRACKING_ACTIONS and surface_id != "harmocap")):
                 raise HTTPException(422, "El control no pertenece a este instrumento.")
             try:
-                apply_control(store, domain_command(action), runtime, host_camera=host_camera, capture=capture)
+                apply_control(store, domain_command(action), runtime, host_camera=host_camera, capture=capture, exports=exports)
             except RevisionConflict:
                 return JSONResponse({
                     "message": "El laboratorio cambió en otra interfaz. Revisá el estado y volvé a intentarlo.",

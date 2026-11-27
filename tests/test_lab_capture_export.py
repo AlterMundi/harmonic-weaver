@@ -119,6 +119,71 @@ def test_export_inventory_survives_restart_and_rejects_changed_artifacts(tmp_pat
     service.close();restored.close()
 
 
+def test_harmocap_prepares_and_reuses_a_private_native_preview(tmp_path):
+    from contextlib import closing
+    from time import monotonic, sleep
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from harmonic_weaver.lab.app import create_app
+    from harmonic_weaver.lab.routing import PreparedRoutes
+    from harmonic_weaver.lab.runtime import LaboratoryRuntime
+    from harmonic_weaver.lab.store import SessionStore
+
+    take_id = "a" * 32
+    take_dir = tmp_path / "captures" / take_id
+    take_dir.mkdir(parents=True)
+    manifest, _, _ = session(take_dir)
+    manifest.update(id=take_id, initial_source_identity={"kind": "video"}, created_at=1795752000)
+    (take_dir / "manifest.json").write_text(json.dumps(manifest))
+    audio_take_id = "c" * 32
+    audio_take = tmp_path / "captures" / audio_take_id
+    audio_take.mkdir()
+    (audio_take / "manifest.json").write_text(json.dumps({
+        "id": audio_take_id, "status": "complete", "directory": str(audio_take),
+        "initial_source_identity": {"kind": "camera"}, "shaper": {"status": "complete"},
+    }))
+    audio = SimpleNamespace(start=lambda: None, close=lambda: None, submit=lambda *args: None,
+                            snapshot=lambda: {"shaper": {"applied_revision": -1, "audio_disabled": True}})
+
+    with closing(SessionStore(tmp_path, prepare=PreparedRoutes)) as store:
+        runtime = LaboratoryRuntime(store, camera=SimpleNamespace(close=lambda: None), audio=audio)
+        with TestClient(create_app(tmp_path, store=store, runtime=runtime), base_url="http://127.0.0.1") as client:
+            def initial():
+                response = client.get("/api/a2ui/harmocap")
+                assert str(tmp_path) not in response.text
+                return response.json()[0]["createSurface"]
+
+            def action(name, component, **values):
+                return client.post("/api/a2ui/harmocap/actions", json={"version": "1.0", "action": {
+                    "name": name, "sourceComponentId": component, "surfaceId": "harmocap",
+                    "timestamp": "2026-11-27T00:00:00Z", "context": {"sessionId": store.state.session_id, **values}}})
+
+            picker = next(c for c in initial()["components"] if c["id"] == "take_choice")
+            assert [option["value"] for option in picker["options"]] == [take_id]
+            assert action("prepareTakePreview", "prepare_preview",
+                          selectedTake=[audio_take_id], previousExportId="").status_code == 422
+            assert not client.get("/api/capture-exports/jobs").json()
+            target = {"selectedTake": [take_id], "previousExportId": ""}
+            assert action("prepareTakePreview", "prepare_preview", **target).status_code == 200
+            assert action("prepareTakePreview", "prepare_preview", **target).status_code == 409
+            assert action("cancelTakeExport", "cancel_export", exportId="b" * 32).status_code == 409
+
+            deadline = monotonic() + 12
+            while monotonic() < deadline:
+                view = initial()["dataModel"]
+                if view["exportStatus"].startswith("Video MP4 listo"):
+                    break
+                sleep(.03)
+            else:
+                pytest.fail("The projected native preview did not become ready")
+            export_id = view["exportId"]
+            assert client.get(f"/api/capture-exports/{export_id}/artifacts/preview.mp4").status_code == 200
+            target["previousExportId"] = export_id
+            assert action("prepareTakePreview", "prepare_preview", **target).status_code == 200
+            assert [job["id"] for job in client.get("/api/capture-exports/jobs").json()] == [export_id]
+
+
+
 def test_export_restart_marks_rendering_interrupted(tmp_path):
     from types import SimpleNamespace
     from harmonic_weaver.lab.capture_export import CaptureExports

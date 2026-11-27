@@ -163,6 +163,12 @@ The image option is off by default and only offered for an active host
 camera. Weaver observes the native recorder's progress and confirmed close
 or failure. Existing native export, recovery and destination controls
 operate on the same takes.
+The HarMoCAP projection includes a bounded review of recent takes. It
+lists incomplete and sound-only takes without offering a video operation
+for them. Preparing a confirmed video uses the existing single export
+worker and can reuse its verified preview. The action and cancel compare
+the observed job identity. Files, paths and browser destinations remain
+with the native Lab. The protected panel does not relay media bytes.
 Spatializer uses
 `?service=audio&projection=spatializer`. Only after observing a selected,
 projection-enabled receiver ready, the framed panel sends its same-origin
@@ -314,7 +320,15 @@ displayed the same capture and confirmed close, and the native capture state
 confirmed the recording had camera images disabled. Local tests rejected
 stale requests and reported an unconfirmed Shaper capture without stopping
 the other recorder. The reversible patch is under `a2ui-harmocap-recording`.
-Actual device recording and projected export remain to be qualified.
+That trial excluded physical recording and export.
+
+The take review patch used the installed Home transport and native encoder
+on Legion. An isolated one-second video with generated PCM produced an
+MP4. Two Chromium station views observed the same completion, and the
+native artifact route served the verified file. Requesting the same MP4
+reused its export ID. Local API tests also verified stale action rejection
+and refused to export an audio-only camera take as MP4. The reversible
+patch is under `a2ui-harmocap-takes`. No existing takes were used.
 
 The Shaper table followed in Holodeck release `2de3b1a412a0`, with Home
 panel `f5fc2795` and Legion agent `0c563744`. A temporary device-free
