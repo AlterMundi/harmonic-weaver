@@ -66,13 +66,19 @@ class SelectVideoPerson(VideoTarget):
     previous_person_id: str | None = Field(max_length=128)
 
 
+class CalibrateVideo(VideoTarget):
+    action: Literal["calibrateVideo"] = "calibrateVideo"
+    person_id: str = Field(min_length=1, max_length=128)
+    previous_calibration_id: str | None = Field(max_length=128)
+
+
 class SetFaceFundamental(RevisionTarget):
     action: Literal["setFaceFundamental"] = "setFaceFundamental"
     fundamental_hz: Number = Field(ge=FACE_HOME_HZ, le=FACE_MAX_HZ)
 
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | History |
-                    SetVideoPlaying | SeekVideo | SelectVideoPerson, Field(discriminator="action")]
+                    SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo, Field(discriminator="action")]
 
 
 def video_target(state):
@@ -81,11 +87,19 @@ def video_target(state):
     if source.get("kind") != "video" or job.get("status") != "ready" or not job.get("generation"):
         return None
     transport = state["runtime"]
+    selected = transport.get("person_id")
+    frame = state.get("motion_frame") or {}
+    calibration = state.get("calibration") or {}
+    calibrated = bool(selected and frame and calibration.get("person_id") == selected
+                      and calibration.get("source_id") == frame.get("source_id")
+                      and calibration.get("stream_id") in (None, frame.get("stream_id")))
     return {"job_id": job["id"], "generation": job["generation"],
             "epoch": transport["epoch"], "playing": transport["playing"],
             "position_s": transport.get("video_anchor_s") or 0,
             "duration_s": transport.get("video_boundary_s") or job.get("duration_s") or 0,
-            "person_id": transport.get("person_id"), "person_ids": job.get("person_ids", [])[:32]}
+            "person_id": selected, "person_ids": job.get("person_ids", [])[:32],
+            "calibration_id": calibration.get("id"), "can_calibrate": transport.get("can_calibrate_video", False),
+            "calibrated": calibrated}
 
 
 def controls_state(state):
@@ -116,6 +130,9 @@ def apply_control(store: SessionStore, command: Command, runtime=None):
             return runtime.play_tracked_video(**target, playing=command.playing)
         if isinstance(command, SeekVideo):
             return runtime.seek_tracked_video(**target, position_s=command.position_s)
+        if isinstance(command, CalibrateVideo):
+            return runtime.calibrate_tracked_video(**target, person_id=command.person_id,
+                                                   previous_calibration_id=command.previous_calibration_id)
         return runtime.select_tracked_person(**target, person_id=command.person_id,
                                              previous_person_id=command.previous_person_id)
 

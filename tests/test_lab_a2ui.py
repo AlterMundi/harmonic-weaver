@@ -157,8 +157,9 @@ def test_gain_input_is_tied_to_the_existing_voice(tmp_path):
 
 def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
     from pathlib import Path
+    from time import sleep
 
-    from harmonic_weaver.lab.contracts import PerceptionSettings
+    from harmonic_weaver.lab.contracts import Joint, MotionFrame, Person, PerceptionSettings
     from harmonic_weaver.lab.media import VideoLibrary, VideoJob
     from harmonic_weaver.lab.routing import PreparedRoutes
     from harmonic_weaver.lab.runtime import LaboratoryRuntime
@@ -183,15 +184,21 @@ def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
                    status="ready", generation="generation-1", duration_s=60, media_id="video-fixture",
                    cache_key="tracking-fixture", person_ids=["body-a","body-b"])
     library.jobs[job.id] = job
+    joints = [Joint(index=index, position=[x, y], confidence=1, state="observed")
+              for index, x, y in [(5, .2, .3), (6, .4, .3), (11, .2, .7), (12, .4, .7)]]
+    frame = MotionFrame(source_id="video-fixture", stream_id="tracking-fixture", sequence=0, source_time_s=0,
+                        available_monotonic_s=0, timestamp_origin="synthetic", width=640, height=480,
+                        persons=[Person(person_id=name, joints=joints) for name in job.person_ids])
+    library.frame_at = lambda job_id, position: frame
     runtime = LaboratoryRuntime(store, library=library, audio=InactiveAudio())
     runtime.kind, runtime.job_id = "video", job.id
     app = create_app(tmp_path, store=store, runtime=runtime)
 
     def play(client, video):
-        return client.post("/api/a2ui/weaver/actions", json={
+        return client.post("/api/a2ui/harmocap/actions", json={
             "version": "1.0",
             "action": {
-                "name": "setVideoPlaying", "surfaceId": "weaver", "sourceComponentId": "toggle_video",
+                "name": "setVideoPlaying", "surfaceId": "harmocap", "sourceComponentId": "toggle_video",
                 "timestamp": "2026-11-23T00:00:00Z",
                 "context": {"sessionId": store.state.session_id,
                             "jobId": video["jobId"], "generation": video["generation"],
@@ -234,6 +241,33 @@ def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
                 assert data(selected)["video"]["person"] == ["body-b"]
                 assert store.source_selection("video-fixture")["person_id"] == "body-b"
                 assert client.post("/api/a2ui/weaver/actions",json=envelope).status_code == 409
+
+            for _ in range(40):
+                if client.get("/api/lab/controls").json()["video"]["can_calibrate"]:
+                    break
+                sleep(.05)
+            else:
+                pytest.fail("The runtime did not observe the selected person at the new transport position")
+            with client.websocket_connect("ws://127.0.0.1/api/a2ui/harmocap/live") as tracking:
+                view = tracking.receive_json()[0]["createSurface"]
+                assert view["dataModel"]["sourceStatus"] == "Seguimiento de video listo"
+                assert not {"motion_frame", "torso_scale", "path"}.intersection(view["dataModel"])
+                video = view["dataModel"]["video"]
+                assert video["personId"] == "body-b"
+                command = {"version": "1.0", "action": {"name": "calibrateVideo", "surfaceId": "harmocap",
+                    "sourceComponentId": "calibrate_video", "timestamp": "2026-11-23T00:00:00Z",
+                    "context": {"sessionId": store.state.session_id, "jobId": video["jobId"],
+                                "generation": video["generation"], "epoch": video["epoch"],
+                                "personId": "body-b", "previousCalibrationId": ""}}}
+                calibrated = client.post("/api/a2ui/harmocap/actions", json=command)
+                assert calibrated.status_code == 200, calibrated.text
+                assert client.post("/api/a2ui/harmocap/actions", json=command).status_code == 409
+                update = tracking.receive_json()
+                components = next(m["updateComponents"]["components"] for m in update if "updateComponents" in m)
+                assert any(item.get("text") == "Persona calibrada para este video" for item in components)
+                native = client.get("/api/lab/controls").json()["video"]
+                assert native["calibrated"]
+                assert native["calibration_id"] == runtime.calibration.id
     finally:
         store.close()
 

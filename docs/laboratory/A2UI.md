@@ -229,8 +229,12 @@ requires its separately selected fixture.
   job, tracking generation and transport epoch. Changing the person also
   checks the previously observed selection. The projection exposes labels
   and track identifiers without exposing video frames or paths.
-  Camera, fresh tracking and calibration actions remain in their existing
-  operator interfaces.
+  The dedicated local `/?mode=a2ui&surface=harmocap` projection also shows
+  tracking readiness and lets an operator calibrate the selected person in
+  a ready video. It uses the same Lab runtime as the native calibrator and
+  checks the video generation, transport epoch, selected person and previous
+  calibration. Camera activation, source selection and fresh tracking remain
+  in the existing operator interface.
 - **Shaper:** master and per-voice gain write the existing Weaver preset.
   Per-voice mute and solo and the Shaper output level use the same preset
   revision checks and share their effects with the ordinary UI.

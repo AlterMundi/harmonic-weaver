@@ -4,8 +4,9 @@ import {a2uiBase, follow, LabSurfaceView, processor as createProcessor, type Lab
 import "./style.css";
 import "./A2uiLab.css";
 
-const mainSurface = new URLSearchParams(location.search).get("surface") === "shaper" ? "shaper" : "weaver";
-const name = mainSurface === "shaper" ? "Shaper" : "Weaver";
+const selected = new URLSearchParams(location.search).get("surface");
+const mainSurface = selected === "shaper" || selected === "harmocap" ? selected : "weaver";
+const name = {weaver: "Weaver", shaper: "Shaper", harmocap: "HarMoCAP"}[mainSurface];
 
 function Lab() {
   const [surface, setSurface] = useState<LabSurface>();

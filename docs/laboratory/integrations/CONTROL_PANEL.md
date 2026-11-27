@@ -232,6 +232,19 @@ receiver, without physical devices or an authenticated participant room visit.
 The panel rollback is `f8e4e846647d` and the receiving rollback is
 `agent-before-rostro.py`.
 
+The installed Legion web bundle supports `/?mode=a2ui&surface=harmocap`.
+Weaver and HarMoCAP observe the same play, pause, seek and person selection.
+HarMoCAP adds tracked-video calibration through the existing Lab runtime.
+The names and status are projected without including a frame, path or
+measured torso scale. Chromium verified the production bundle with a
+disposable tracked-frame fixture. A separate receiving trial verified the
+installed bundle, native calibration record and stale-write rejection on
+Legion. The receiver was idle and stayed idle after qualification. The
+protected panel and room handoff for the dedicated surface remain pending.
+The receiving record retains `index.before.html` and `backend.patch` for
+rollback. The six new content-addressed browser assets leave the preceding
+bundle available while existing browsers finish their work.
+
 The Shaper table followed in Holodeck release `2de3b1a412a0`, with Home
 panel `f5fc2795` and Legion agent `0c563744`. A temporary device-free
 run through the ordinary Legion launcher served both Shaper and Weaver.

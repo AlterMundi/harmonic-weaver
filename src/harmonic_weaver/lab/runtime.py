@@ -202,6 +202,16 @@ class LaboratoryRuntime:
             if self.person_id != person_id or not self._selection_explicit:
                 self.select_person(person_id)
 
+    def calibrate_tracked_video(self, *, job_id, generation, expected_epoch, person_id, previous_calibration_id):
+        with self._lock:
+            self._tracked_video(job_id, generation, expected_epoch)
+            calibration_id = self.calibration.id if self.calibration else None
+            if self.person_id != person_id or calibration_id != previous_calibration_id:
+                raise RevisionConflict("Cambió la persona o la calibración del video.")
+            if self.frame is None or self.epoch != expected_epoch:
+                raise RevisionConflict("Esperá el seguimiento del fotograma actual.")
+            return self.calibrate()
+
     def select_person(self, person_id):
         with self._lock:
             known = {p.person_id for p in self.frame.persons} if self.frame else set()
@@ -526,6 +536,10 @@ class LaboratoryRuntime:
 
     def snapshot(self):
         with self._lock:
+            calibratable = False
+            if self.kind == "video" and self.frame is not None and self.epoch == self.transport.epoch:
+                person = next((item for item in self.frame.persons if item.person_id == self.person_id), None)
+                calibratable = person is not None and torso_scale(observed_xy(person)) is not None
             return {"source": {"kind":self.kind, "job":self.library.snapshot(self.job_id) if self.job_id else None,
                                "camera":self.camera.snapshot() if self.kind == "camera" else None},
                     "motion_frame":self.frame.model_dump() if self.frame else None,
@@ -539,7 +553,8 @@ class LaboratoryRuntime:
                                "video_anchor_s":self.transport.anchor_position if self.kind=="video" else None,
                                "video_boundary_s":self.transport.boundary() if self.kind=="video" else None,
                                "person_id":self.person_id,
-                               "selection_status":self.selection_status, "can_confirm_person":True}, **self.audio.snapshot()}
+                               "selection_status":self.selection_status, "can_confirm_person":True,
+                               "can_calibrate_video":calibratable}, **self.audio.snapshot()}
 
     def close(self):
         self._stop.set()

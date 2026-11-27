@@ -9,15 +9,16 @@ from ..a2ui_transport import event_stream, initial_message, local_request, path,
 from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
 from .controls import (
-    History, SeekVideo, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
+    CalibrateVideo, History, SeekVideo, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch,
     SpatializerChange, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
 
 SURFACE = "weaver"
-MixSurface = Literal["weaver", "shaper"]
+ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
+HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo"}
 OPERATIONS = {"apply_master": "setMaster", "apply_output": "setOutputGain", "undo": "undo", "redo": "redo"}
 
 
@@ -51,13 +52,18 @@ class PersonContext(VideoSessionContext):
     previousPersonId: str = Field(max_length=128)
 
 
+class CalibrationContext(VideoSessionContext):
+    personId: str = Field(min_length=1, max_length=128)
+    previousCalibrationId: str = Field(max_length=128)
+
+
 class Action(Contract):
     name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
-                  "setVideoPlaying", "seekVideo", "selectVideoPerson"]
-    surfaceId: MixSurface
+                  "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo"]
+    surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
-    context: ActionContext | VideoContext | SeekContext | PersonContext
+    context: ActionContext | VideoContext | SeekContext | PersonContext | CalibrationContext
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -205,7 +211,44 @@ def video_control(video):
     return data, components
 
 
-def surface(state, surface_id: MixSurface = SURFACE):
+def tracking_surface(state):
+    source = state.get("source") or {}
+    job = source.get("job") or {}
+    status, _ = runtime_state(state)
+    if source.get("kind") == "video":
+        status = {"ready": "Seguimiento de video listo", "failed": "No se pudo preparar el seguimiento del video",
+                  "cancelled": "Seguimiento cancelado"}.get(job.get("status"), "Preparando seguimiento del video")
+    data = {"sessionId": state["session"]["session_id"], "sourceStatus": status}
+    children = ["source_status", "source_operator"]
+    components = [
+        {"id": "root", "component": "Column", "children": children},
+        {"id": "source_status", "component": "Text", "text": path("sourceStatus")},
+        {"id": "source_operator", "component": "Text", "text": "Elegí el video o la cámara desde el laboratorio corporal del equipo."},
+    ]
+    video = controls_state(state)["video"]
+    if video is None:
+        return data, components
+    data["video"], transport = video_control(video)
+    children.append("video_transport")
+    components.extend(transport)
+    children.append("calibration_status")
+    components.append({"id": "calibration_status", "component": "Text",
+                       "text": "Persona calibrada para este video" if video["calibrated"] else "Persona sin calibrar para este video"})
+    if video["can_calibrate"]:
+        children.append("calibrate_video")
+        components.extend(button("calibrate_video", "Calibrar persona seleccionada", "calibrateVideo", revision=False,
+            sessionId=path("sessionId"), jobId=path("video/jobId"), generation=path("video/generation"),
+            epoch=path("video/epoch"), personId=video["person_id"], previousCalibrationId=video["calibration_id"] or ""))
+    elif not video["calibrated"]:
+        children.append("calibration_unavailable")
+        components.append({"id": "calibration_unavailable", "component": "Text",
+                           "text": "Para calibrar, buscá un fotograma con hombros y caderas visibles."})
+    return data, components
+
+
+def surface(state, surface_id: ControlSurface = SURFACE):
+    if surface_id == "harmocap":
+        return tracking_surface(state)
     controls = controls_state(state)
     body, audio = runtime_state(state)
     voices, voice_components = voice_controls(controls["voices"])
@@ -268,7 +311,7 @@ def surface(state, surface_id: MixSurface = SURFACE):
     return data, components
 
 
-def update_messages(state, surface_id: MixSurface = SURFACE):
+def update_messages(state, surface_id: ControlSurface = SURFACE):
     data, components = surface(state, surface_id)
     return [
         {"version": "1.0", "updateDataModel": {"surfaceId": surface_id, "path": "/", "value": data}},
@@ -287,6 +330,8 @@ def domain_command(action: Action):
             return SeekVideo(**target, position_s=context.positionS)
         if (action.name, action.sourceComponentId) == ("selectVideoPerson", "apply_person") and isinstance(context, PersonContext):
             return SelectVideoPerson(**target, person_id=context.person[0], previous_person_id=context.previousPersonId or None)
+        if (action.name, action.sourceComponentId) == ("calibrateVideo", "calibrate_video") and isinstance(context, CalibrationContext):
+            return CalibrateVideo(**target, person_id=context.personId, previous_calibration_id=context.previousCalibrationId or None)
         raise ValueError("El control no corresponde al video.")
 
     if not isinstance(context, ActionContext):
@@ -446,7 +491,7 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
     endpoints = APIRouter()
     native = APIRouter()
 
-    def mount_mix(surface_id: MixSurface):
+    def mount_controls(surface_id: ControlSurface):
         def current():
             return surface(snapshot(), surface_id)
 
@@ -466,7 +511,9 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
         @endpoints.post(f"/{surface_id}/actions")
         def perform_action(envelope: ActionEnvelope):
             action = envelope.action
-            if action.surfaceId != surface_id or (surface_id == "shaper" and action.name not in SHAPER_ACTIONS):
+            allowed = {"shaper": SHAPER_ACTIONS, "harmocap": HARMOCAP_ACTIONS}.get(surface_id)
+            if (action.surfaceId != surface_id or (allowed is not None and action.name not in allowed)
+                    or (action.name == "calibrateVideo" and surface_id != "harmocap")):
                 raise HTTPException(422, "El control no pertenece a este instrumento.")
             try:
                 apply_control(store, domain_command(action), runtime)
@@ -477,8 +524,8 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                 }, status_code=409)
             return update_messages(snapshot(), surface_id)
 
-    mount_mix("weaver")
-    mount_mix("shaper")
+    for surface_id in ("weaver", "shaper", "harmocap"):
+        mount_controls(surface_id)
 
     @endpoints.get("/rostro")
     def read_face():
