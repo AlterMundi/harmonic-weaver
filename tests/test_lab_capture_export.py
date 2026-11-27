@@ -382,7 +382,8 @@ def test_recovered_export_api_roundtrip_restart_and_preview_integrity(tmp_path):
     old=Path(manifest['directory']);folder=tmp_path/'captures'/capture_id
     folder.parent.mkdir();old.rename(folder)
     pcm=Path(manifest['shaper']['directory'])
-    manifest.update(id=capture_id,status='interrupted',directory=str(folder))
+    manifest.update(id=capture_id,status='interrupted',directory=str(folder),
+                    settings={"max_seconds":42,"queue_blocks":32,"timeline_hz":12})
     manifest['shaper']['id']='confirmed'
     manifest['recovery']={'status':'recovered','result':{'status':'recovered','capture_id':'confirmed',
       'directory':str(pcm),'recovered_samples':48000,
@@ -455,6 +456,22 @@ def test_recovered_export_api_roundtrip_restart_and_preview_integrity(tmp_path):
         context["historyChoice"] = [option["value"]]
         assert client.post(route + "/actions", json=select).status_code == 200
         assert client.get(route).json()[0]["createSurface"]["dataModel"]["preparedTake"]["exportId"] == ident
+        view = client.get(route).json()[0]["createSurface"]
+        assert any(c["id"] == "save_take_profile" for c in view["components"])
+        save = {"version":"1.0", "action":{"name":"saveTakeProfile", "surfaceId":"harmocap",
+            "sourceComponentId":"save_take_profile", "timestamp":"2026-11-27T00:00:00Z", "context":{
+                "sessionId":store.state.session_id, "exportId":ident, "edition":"0"*64, "name":"  Fragmento ensayo  ",
+            }}}
+        assert client.post(route + "/actions", json=save).status_code == 409
+        save["action"]["context"]["edition"] = view["dataModel"]["takeProfileEdition"]
+        assert client.post(route + "/actions", json=save).status_code == 200
+        assert client.post(route + "/actions", json=save).status_code == 409
+        created, = [p for p in client.get("/api/capture-profiles").json() if p["name"] == "Fragmento ensayo"]
+        assert created["capture"]["max_seconds"] == 42
+        assert created["capture"]["queue_blocks"] == 32 and created["capture"]["timeline_hz"] == 12
+        assert created["export"]["width"] == 160 and created["export"]["fps"] == 10
+        assert created["export"]["recovered_prefix"] is False
+        assert len(client.get("/api/capture-exports/jobs").json()) == 1
         response=client.get(f'/api/capture-exports/{ident}/artifacts/preview.mp4',headers={'Range':'bytes=0-31'})
         assert response.status_code==206 and response.content==preview.content[:32]
         (Path(job['directory'])/'preview.mp4').write_bytes(b'changed')

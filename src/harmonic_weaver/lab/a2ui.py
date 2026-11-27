@@ -13,7 +13,7 @@ from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain, SetShaperOutput,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StartIndexedCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, RecoverTake, PrepareTakePreview, CancelTakeExport,
-    CaptureProfileEdition, SelectPreparedTake,
+    CaptureProfileEdition, SelectPreparedTake, SaveTakeProfile,
     CopyTakeExport, VerifyTakeCopy,
     ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl, MarkPerformance, MarkObservation,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
@@ -26,7 +26,7 @@ ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch", "setShaperOutput"}
 TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "startIndexedCamera", "stopHostCamera",
                     "startCapture", "stopCapture", "recoverTake",
-                    "prepareTakePreview", "cancelTakeExport", "selectPreparedTake", "copyTakeExport", "verifyTakeCopy",
+                    "prepareTakePreview", "cancelTakeExport", "selectPreparedTake", "saveTakeProfile", "copyTakeExport", "verifyTakeCopy",
                     "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo"}
 HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", "selectCameraPerson",
                    "calibrateCameraPerson", "markPerformance", *TRACKING_ACTIONS}
@@ -201,6 +201,11 @@ class SelectPreparedTakeContext(Contract):
     historyChoice: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}:[a-f0-9]{64}$")]] = Field(min_length=1, max_length=1)
 
 
+class SaveTakeProfileContext(CancelExportContext):
+    edition: str = Field(pattern=r"^[a-f0-9]{64}$")
+    name: str = Field(min_length=1, max_length=120)
+
+
 class CopyExportContext(CancelExportContext):
     destination: list[str] = Field(min_length=1, max_length=1)
     format: list[Literal["mp4", "mkv", "both"]] = Field(min_length=1, max_length=1)
@@ -215,7 +220,7 @@ class Action(Contract):
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
                   "startHostCamera", "startIndexedCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
                   "startCapture", "stopCapture", "recoverTake", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
-                  "selectPreparedTake", "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
+                  "selectPreparedTake", "saveTakeProfile", "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
                   "setPerformanceControl", "applyMacro", "markPerformance", "setShaperOutput"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
@@ -224,7 +229,7 @@ class Action(Contract):
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | RecoverTakeContext | PrepareTakeContext | CopyExportContext |
-              SelectPreparedTakeContext | VerifyCopyContext | CancelExportContext |
+              SelectPreparedTakeContext | SaveTakeProfileContext | VerifyCopyContext | CancelExportContext |
               SavedVideoContext | InboxVideoContext | CancelInboxContext | SourceContext)
     userMessage: str | None = None
     catalogId: str | None = None
@@ -755,6 +760,16 @@ def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbo
                     children.append("review_prepared_take")
                     components.extend(button("review_prepared_take", "Abrir o cerrar la toma", "reviewPreparedTake",
                         revision=False, take=path("preparedTake")))
+            if edition := capture.get("profile_edition"):
+                data.update(takeProfileEdition=edition, takeProfileName="")
+                children.extend(["take_profile_name", "save_take_profile"])
+                components.extend([
+                    {"id": "take_profile_name", "component": "TextField", "label": "Nombre del perfil",
+                     "variant": "shortText", "value": path("takeProfileName")},
+                    *button("save_take_profile", "Guardar ajustes de esta toma", "saveTakeProfile", revision=False,
+                            sessionId=path("sessionId"), exportId=path("exportId"),
+                            edition=path("takeProfileEdition"), name=path("takeProfileName")),
+                ])
             if "copies" in capture:
                 copy_data, section = take_copy_controls(capture["copies"], capture["export"]["status"])
                 data.update(copy_data)
@@ -1081,6 +1096,8 @@ def domain_command(action: Action):
         export_id, edition = context.historyChoice[0].split(":", 1)
         return SelectPreparedTake(**target, export_id=export_id, edition=edition,
                                   previous_export_id=context.previousExportId or None)
+    if pair == ("saveTakeProfile", "save_take_profile") and isinstance(context, SaveTakeProfileContext):
+        return SaveTakeProfile(**target, export_id=context.exportId, edition=context.edition, name=context.name)
     if pair == ("copyTakeExport", "copy_take") and isinstance(context, CopyExportContext):
         return CopyTakeExport(**target, export_id=context.exportId, destination_id=context.destination[0], format=context.format[0])
     if isinstance(context, VerifyCopyContext) and pair == ("verifyTakeCopy", f"verify_copy_{context.deliveryId}"):
@@ -1453,6 +1470,8 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                         recording["takes"] = capture.recent_takes()
                         recording["export"] = exports.projection(take["id"] for take in recording["takes"])
                         recording["prepared_media"] = exports.prepared_media(recording["export"]["id"]) if recording["export"]["id"] else None
+                        if recording["export"]["profile_edition"] and capture.take_settings(recording["export"]["take_id"]):
+                            recording["profile_edition"] = recording["export"]["profile_edition"]
                         if recording_storage is not None and recording["export"]["status"] in {"complete", "mkv_ready"}:
                             recording["copies"] = recording_storage.projection(recording["export"]["id"])
                     if recording["availability"] in {"camera", "video"} or any(

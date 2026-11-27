@@ -399,6 +399,11 @@ class CaptureSession:
     def list(self):
         return [json.loads(json.dumps(dict(j))) for j in list(self.jobs.values())]
 
+    def take_settings(self, ident):
+        with self.lock:
+            settings = (self.jobs.get(ident) or {}).get("settings")
+            return settings.copy() if isinstance(settings, dict) and settings else None
+
     def close(self):
         self.stop()
         # The journal must remain open until the collector drains its final boundary.

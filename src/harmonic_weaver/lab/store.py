@@ -351,11 +351,19 @@ class SessionStore:
                  "duration": duration if duration is not None else 120}
                 for key, name, payload, duration in rows]
 
-    def save_capture_profile(self, profile):
+    def save_capture_profile(self, profile, *, create_only=False):
         from .capture_profiles import CaptureProfile
         profile=CaptureProfile.model_validate(profile)
         with self._lock, self._db:
-            self._db.execute("INSERT OR REPLACE INTO settings(id,payload) VALUES (?,?)",
+            if create_only:
+                name = profile.name.strip().casefold()
+                names = self._db.execute(
+                    "SELECT json_extract(payload, '$.name') FROM settings WHERE id LIKE 'capture_profile:%'"
+                )
+                if any(saved.strip().casefold() == name for saved, in names):
+                    raise RevisionConflict("Ya existe un perfil de captura con ese nombre.")
+            insert = "INSERT" if create_only else "INSERT OR REPLACE"
+            self._db.execute(f"{insert} INTO settings(id,payload) VALUES (?,?)",
                              ('capture_profile:'+profile.id,profile.model_dump_json()))
         return profile.model_dump()
 

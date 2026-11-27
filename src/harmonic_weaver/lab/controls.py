@@ -225,6 +225,13 @@ class SelectPreparedTake(SessionTarget):
     previous_export_id: str | None = Field(pattern=r"^[a-f0-9]{32}$")
 
 
+class SaveTakeProfile(SessionTarget):
+    action: Literal["saveTakeProfile"] = "saveTakeProfile"
+    export_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    edition: str = Field(pattern=r"^[a-f0-9]{64}$")
+    name: str = Field(min_length=1, max_length=120)
+
+
 class CopyTakeExport(SessionTarget):
     action: Literal["copyTakeExport"] = "copyTakeExport"
     export_id: str = Field(pattern=r"^[a-f0-9]{32}$")
@@ -257,7 +264,7 @@ class MarkPerformance(SessionTarget):
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetShaperOutput | SetPerformanceControl | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
-                    StartCapture | StopCapture | RecoverTake | PrepareTakePreview | CancelTakeExport | SelectPreparedTake |
+                    StartCapture | StopCapture | RecoverTake | PrepareTakePreview | CancelTakeExport | SelectPreparedTake | SaveTakeProfile |
                     CopyTakeExport | VerifyTakeCopy |
                     ApplySavedPreset | ReplaceSavedPreset | SavePresetCopy | MarkPerformance,
                     Field(discriminator="action")]
@@ -374,6 +381,17 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         if exports is None:
             raise ValueError("No hay un servicio de exportación disponible.")
         return exports.select_prepared(command.export_id, command.edition, expected_export_id=command.previous_export_id)
+    if isinstance(command, SaveTakeProfile):
+        if capture is None or exports is None:
+            raise ValueError("No se pueden guardar los ajustes de esta toma.")
+        take_id, export_settings = exports.profile_settings(command.export_id, command.edition)
+        capture_settings = capture.take_settings(take_id)
+        if capture_settings is None:
+            raise RevisionConflict("No están disponibles los ajustes de grabación de esta toma.")
+        return store.save_capture_profile({
+            "name": command.name.strip(), "capture": capture_settings,
+            "export": {**export_settings, "recovered_prefix": False},
+        }, create_only=True)
     if isinstance(command, (StartCapture, StopCapture)):
         if capture is None:
             raise ValueError("La grabación del laboratorio no está disponible.")

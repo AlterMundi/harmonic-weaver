@@ -148,8 +148,21 @@ web projection showed the same recording and completion. The capture owner
 received 12 Hz timeline sampling and a 32-block audio queue. The stored
 camera preference did not enable image capture. The broader capture, export,
 profile and A2UI suite passed 69 tests, including Shaper's PCM contract with
-synthetic input. Installation of the two profile changes remains pending on
-Legion's established route.
+synthetic input.
+
+**Guardar ajustes de esta toma** copies the observed recording and export
+settings from the selected prepared video into the same portable profile
+library. The action checks the session and edition. Creating a profile
+cannot overwrite an existing name, and a partial video does not set the
+recovered-prefix option on the reusable profile. The source recording,
+calibration and video files stay outside the profile.
+
+Chromium opened a saved video from the Three.js table, entered the name
+with the native keyboard editor, and saved the profile. The separate web
+projection received it with the original 52.5-second limit and the selected
+export resolution. The two prior render jobs were unchanged. The capture,
+export, storage, profile and A2UI regression set passed 81 tests.
+Installation remains pending on Legion's established route.
 
 ## Interrupted HarMoCAP takes
 

@@ -392,6 +392,14 @@ class CaptureExports:
             self.job = job
             self.cancelled.clear()
 
+    def profile_settings(self, ident, edition):
+        with self.lock:
+            self._expect_export(ident)
+            media, settings = self._media(self.job), self.job.get("settings")
+            if not media or self._edition(media) != edition or not isinstance(settings, dict) or not settings:
+                raise RevisionConflict("Cambió el video del que se quieren guardar los ajustes.")
+            return self.job["capture_id"], settings.copy()
+
     def _history_choices(self):
         choices = []
         for timestamp, ident in reversed(self.prepared_history):
@@ -431,10 +439,12 @@ class CaptureExports:
                 type(value) is int for value in video_format.values()
             ):
                 video_format = None
+            media = self._media(self.job) if settings else None
             return {"id": self.job.get("id"), "take_id": self.job.get("capture_id"), "status": status,
                     "ready_take_ids": [ident for ident in take_ids if ident in self.preview_takes],
                     "history": self._history_choices() if not self.thread or not self.thread.is_alive() else [],
                     "recovered_prefix": self.job.get("capture_completeness") == "recovered_partial",
+                    "profile_edition": self._edition(media) if media else None,
                     "video_format": video_format}
     def close(self):
         self.cancelled.set()
