@@ -20,6 +20,7 @@ PROJECTION_SURFACES = frozenset({'weaver', 'shaper', 'rostro', 'harmocap', 'spat
 PROJECTION_LIMIT = 120 * 1024
 PREVIEW_RANGE_LIMIT = 4 * 1024**2
 TAKE_DOWNLOAD_LIMIT = 512 * 1024**2
+PRESET_DOWNLOAD_LIMIT = 256 * 1024
 
 
 def router_session(value):
@@ -147,19 +148,33 @@ def stream_take_download(request):
     ):
         raise ValueError('Descarga de toma inválida')
     path = '/api/a2ui/harmocap/take/' + '/'.join(request[key] for key in ('session', 'export', 'generation', 'format'))
+    stream_artifact(path, TAKE_DOWNLOAD_LIMIT, (404,))
+
+
+def stream_preset_download(request):
+    if set(request) != {'op', 'preset', 'version'} or not all(
+        isinstance(request[key], str) and re.fullmatch(pattern, request[key])
+        for key, pattern in (('preset', r'[a-z0-9][a-z0-9_-]{0,79}'), ('version', r'[a-f0-9]{64}'))
+    ):
+        raise ValueError('Descarga de preset inválida')
+    stream_artifact(f"/api/a2ui/weaver/preset-file/{request['preset']}/{request['version']}",
+                    PRESET_DOWNLOAD_LIMIT, (404, 409))
+
+
+def stream_artifact(path, limit, missing):
     connection = HTTPConnection('127.0.0.1', SERVICES['body'][0], timeout=16)
     output = sys.stdout.buffer
     try:
         connection.request('GET', path)
         response = connection.getresponse()
-        if response.status == 404:
-            output.write(b'{"status":404}\n')
+        if response.status in missing:
+            output.write(json.dumps({'status': response.status}).encode() + b'\n')
             return
         length = response.getheader('Content-Length', '')
         if response.status != 200 or not re.fullmatch(r'[1-9][0-9]{0,11}', length):
             raise ValueError('No se pudo abrir la toma')
         remaining = int(length)
-        if remaining > TAKE_DOWNLOAD_LIMIT:
+        if remaining > limit:
             output.write(b'{"status":413}\n')
             return
         output.write(json.dumps({'status': 200, 'size': remaining}).encode() + b'\n')
@@ -365,9 +380,10 @@ if __name__=='__main__':
                 stream_projection(request)
             elif isinstance(request, dict) and request.get('op') == 'preview-media':
                 stream_preview(request)
-            elif isinstance(request, dict) and request.get('op') == 'take-download':
+            elif isinstance(request, dict) and request.get('op') in ('take-download', 'preset-download'):
                 try:
-                    stream_take_download(request)
+                    stream = stream_take_download if request['op'] == 'take-download' else stream_preset_download
+                    stream(request)
                 except (OSError, ValueError, HTTPException):
                     raise SystemExit(1)
             else:
