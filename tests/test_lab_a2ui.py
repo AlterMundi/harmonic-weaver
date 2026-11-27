@@ -242,6 +242,30 @@ def test_weaver_macros_and_performance_use_the_same_revision_and_native_mapping(
             assert second.receive_json()[0]["updateDataModel"]["value"]["performance"]["transient_mix"] == .35
             assert client.get("/api/lab/controls").json()["performance"]["transient_mix"] == .35
 
+            with client.websocket_connect("ws://127.0.0.1/api/a2ui/shaper/live") as shaper:
+                assert shaper.receive_json()[0]["createSurface"]["dataModel"]["fundamentalHz"] == 40.4
+                assert action(client, "setPerformanceControl", "apply_fundamental_hz", 4,
+                              control="fundamental_hz", value=441).status_code == 422
+                assert action(client, "setPerformanceControl", "apply_fundamental_hz", 4,
+                              control="fundamental_hz", value=44.4).status_code == 200
+                assert shaper.receive_json()[0]["updateDataModel"]["value"]["fundamentalHz"] == 44.4
+                assert second.receive_json()[0]["updateDataModel"]["value"]["performance"]["fundamental_hz"] == 44.4
+                assert action(client, "setPerformanceControl", "apply_release_ms", 4,
+                              control="release_ms", value=250).status_code == 409
+            for revision, control, value in [(5, "release_ms", 250), (6, "transient_decay_s", .37),
+                                             (7, "expression_window_s", .23)]:
+                assert action(client, "setPerformanceControl", "apply_" + control, revision,
+                              control=control, value=value).status_code == 200
+                assert second.receive_json()[0]["updateDataModel"]["value"]["performance"][control] == value
+            assert action(client, "setPauseBehavior", "apply_pause_behavior", 8, behavior=["silence"]).status_code == 200
+            assert second.receive_json()[0]["updateDataModel"]["value"]["pauseBehavior"] == ["silence"]
+            state = client.get("/api/state").json()["preset"]
+            assert {key: state[key] for key in ("fundamental_hz", "release_ms", "transient_decay_s",
+                                                "expression_window_s", "pause_behavior")} == {
+                "fundamental_hz": 44.4, "release_ms": 250, "transient_decay_s": .37,
+                "expression_window_s": .23, "pause_behavior": "silence",
+            }
+
 
 def test_spatializer_readback_uses_its_loopback_osc_contract(tmp_path):
     import socket

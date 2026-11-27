@@ -13,7 +13,7 @@ from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain, SetShaperOutput,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StartIndexedCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, RecoverTake, PrepareTakePreview, CancelTakeExport,
-    CaptureProfileEdition, SelectPreparedTake, SaveTakeProfile,
+    CaptureProfileEdition, SelectPreparedTake, SaveTakeProfile, PerformanceControl, PauseBehavior, SetPauseBehavior,
     CopyTakeExport, VerifyTakeCopy,
     ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl, MarkPerformance, MarkObservation,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
@@ -66,8 +66,14 @@ class CopyPresetContext(PresetContext):
 class PerformanceContext(Contract):
     sessionId: str = Field(min_length=1, max_length=128)
     revision: int = Field(ge=0, strict=True)
-    control: Literal["expression", "transient_mix"]
-    value: Number = Field(ge=-1, le=10)
+    control: PerformanceControl
+    value: Number
+
+
+class PauseBehaviorContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0, strict=True)
+    behavior: list[PauseBehavior] = Field(min_length=1, max_length=1)
 
 
 class MacroContext(Contract):
@@ -221,11 +227,12 @@ class Action(Contract):
                   "startHostCamera", "startIndexedCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
                   "startCapture", "stopCapture", "recoverTake", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
                   "selectPreparedTake", "saveTakeProfile", "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
-                  "setPerformanceControl", "applyMacro", "markPerformance", "setShaperOutput"]
+                  "setPerformanceControl", "setPauseBehavior", "applyMacro", "markPerformance", "setShaperOutput"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
     timestamp: AwareDatetime = Field(strict=False)
-    context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext | MacroContext | MarkPerformanceContext | ShaperOutputContext |
+    context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext |
+              PauseBehaviorContext | MacroContext | MarkPerformanceContext | ShaperOutputContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | RecoverTakeContext | PrepareTakeContext | CopyExportContext |
@@ -836,15 +843,32 @@ def performance_controls(controls):
     for control, label, low, high, steps in (
         ("expression", "Realce expresivo", -1, 10, 1100),
         ("transient_mix", "Articulación · mezcla de transientes", 0, 1, 100),
+        ("fundamental_hz", "Frecuencia fundamental (Hz)", 10, 440, 4300),
+        ("expression_window_s", "Duración del contraste (s)", .02, 1, 98),
+        ("transient_decay_s", "Cola de transientes (s)", .02, 2, 198),
+        ("release_ms", "Tiempo de liberación (ms)", 0, 2000, 2000),
     ):
+        if control == "fundamental_hz":
+            children.append("tuning_and_timing")
+            section.append({"id": "tuning_and_timing", "component": "Text", "text": "Afinación y tiempos"})
         apply = "apply_" + control
         bound = path("performance/" + control)
         children.extend([control, apply])
         section.extend([
             {"id": control, "component": "Slider", "label": label, "min": low, "max": high,
              "steps": steps, "value": bound},
-            *button(apply, "Aplicar " + label.lower(), "setPerformanceControl", control=control, value=bound),
+            *button(apply, "Aplicar " + label[0].lower() + label[1:], "setPerformanceControl", control=control, value=bound),
         ])
+    children.extend(["pause_behavior", "apply_pause_behavior"])
+    section.extend([
+        {"id": "pause_behavior", "component": "ChoicePicker", "label": "Al pausar",
+         "variant": "mutuallyExclusive", "value": path("pauseBehavior"), "options": [
+             {"value": "release", "label": "Dejar decaer el sonido"},
+             {"value": "silence", "label": "Silenciar de inmediato"},
+         ]},
+        *button("apply_pause_behavior", "Aplicar comportamiento al pausar", "setPauseBehavior",
+                behavior=path("pauseBehavior")),
+    ])
     presets_macros = controls["macros"]
     macros = {macro["id"]: macro["value"] for macro in presets_macros}
     if macros:
@@ -859,7 +883,7 @@ def performance_controls(controls):
             {"id": slider, "component": "Slider", "label": label, "min": 0, "max": 1, "steps": 100, "value": bound},
             *button(apply, "Aplicar " + label, "applyMacro", macroId=ident, value=bound),
         ])
-    return {"performance": values, "macros": macros}, section
+    return {"performance": values, "pauseBehavior": [values["pause_behavior"]], "macros": macros}, section
 
 
 def preset_controls(controls, presets):
@@ -1067,6 +1091,8 @@ def domain_command(action: Action):
         return MarkPerformance(**target, target=context.target)
     if isinstance(context, PerformanceContext) and pair == ("setPerformanceControl", "apply_" + context.control):
         return SetPerformanceControl(**target, revision=context.revision, control=context.control, value=context.value)
+    if isinstance(context, PauseBehaviorContext) and pair == ("setPauseBehavior", "apply_pause_behavior"):
+        return SetPauseBehavior(**target, revision=context.revision, behavior=context.behavior[0])
     if isinstance(context, MacroContext) and pair == ("applyMacro", "apply_macro_" + context.macroId):
         return ApplyMacro(**target, revision=context.revision, macro_id=context.macroId, value=context.value)
     if isinstance(context, PresetContext):

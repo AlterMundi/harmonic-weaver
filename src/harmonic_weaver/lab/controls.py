@@ -52,10 +52,20 @@ class SetShaperOutput(SessionTarget):
     block_size: Literal[128, 256, 512, 1024, 2048]
 
 
+PerformanceControl = Literal["expression", "transient_mix", "fundamental_hz",
+                             "expression_window_s", "transient_decay_s", "release_ms"]
+PauseBehavior = Literal["release", "silence"]
+
+
 class SetPerformanceControl(RevisionTarget):
     action: Literal["setPerformanceControl"] = "setPerformanceControl"
-    control: Literal["expression", "transient_mix"]
-    value: Number = Field(ge=-1, le=10)
+    control: PerformanceControl
+    value: Number
+
+
+class SetPauseBehavior(RevisionTarget):
+    action: Literal["setPauseBehavior"] = "setPauseBehavior"
+    behavior: PauseBehavior
 
 
 class ApplyMacro(RevisionTarget):
@@ -261,7 +271,8 @@ class MarkPerformance(SessionTarget):
     action: Literal["markPerformance"] = "markPerformance"
     target: MarkObservation
 
-Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetShaperOutput | SetPerformanceControl | ApplyMacro | History |
+Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetShaperOutput | SetPerformanceControl |
+                    SetPauseBehavior | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
                     StartCapture | StopCapture | RecoverTake | PrepareTakePreview | CancelTakeExport | SelectPreparedTake | SaveTakeProfile |
@@ -301,7 +312,10 @@ def controls_state(state):
         "fundamental_hz": preset["fundamental_hz"],
         "master": preset["master"],
         "output_gain": preset["output_gain"],
-        "performance": {"expression": preset["expression"], "transient_mix": preset["transient_mix"]},
+        "performance": {key: preset[key] for key in (
+            "expression", "transient_mix", "fundamental_hz",
+            "expression_window_s", "transient_decay_s", "release_ms", "pause_behavior",
+        )},
         "macros": [{key: macro[key] for key in ("id", "label", "value")} for macro in preset["macros"]],
         "voices": [{key: voice[key] for key in ("id", "label", "gain", "muted", "solo")} for voice in preset["voices"]],
         "can_undo": state["can_undo"],
@@ -469,6 +483,8 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         document["output_gain"] = command.gain
     elif isinstance(command, SetPerformanceControl):
         document[command.control] = command.value
+    elif isinstance(command, SetPauseBehavior):
+        document["pause_behavior"] = command.behavior
     else:
         voice = next((voice for voice in document["voices"] if voice["id"] == command.voice), None)
         if voice is None:

@@ -116,6 +116,22 @@ patch for presets and performance passed an apply check against the
 current Legion checkout. The installed audio engine was still running;
 no receiver files were changed.
 
+## Weaver tuning and response timing
+
+The qualified Weaver table edits the active preset's fundamental,
+expression contrast window, transient decay, release time and pause
+behavior. The actions use the same revision and preset validation as
+the standard UI. Opening the table does not change the tuning or set up
+a device.
+
+Chromium applied 44.4 Hz and immediate silence on pause from native
+Three.js controls in a disposable runtime. A separate Shaper A2UI client
+received the changed fundamental. The disposable preset started at 40.4 Hz.
+A captured action from the preceding revision was rejected. The rendered
+device-free test used HarMoCAP's synthetic replay and the actual Shaper PCM
+kernel. Legion's established route remained unreachable, so installation
+and listening are pending.
+
 ## HarMoCAP capture and export profiles
 
 The qualified HarMoCAP source projects the existing capture-profile library

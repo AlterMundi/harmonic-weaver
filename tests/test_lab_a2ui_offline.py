@@ -76,6 +76,9 @@ def test_a2ui_voice_mix_reaches_shaper_offline_pcm(tmp_path):
         solo = Preset.model_validate(client.get("/api/state").json()["preset"])
         assert action(client,"setOutputGain","apply_output",revision+2,gain=0.5).status_code == 200
         output = Preset.model_validate(client.get("/api/state").json()["preset"])
+        assert action(client, "setPerformanceControl", "apply_fundamental_hz", revision+3,
+                      control="fundamental_hz", value=44.4).status_code == 200
+        tuned = Preset.model_validate(client.get("/api/state").json()["preset"])
     assert changed.model_dump()["voices"][1:] == initial.model_dump()["voices"][1:]
 
     def render(preset, data):
@@ -85,6 +88,7 @@ def test_a2ui_voice_mix_reaches_shaper_offline_pcm(tmp_path):
         routes = PreparedRoutes(preset)
         pcm = []
         routed = []
+        heard = []
         audible_first = False
         with TestClient(shaper_app(store, audio, capture_root=data)) as shaper:
             for frame in frames:
@@ -100,14 +104,17 @@ def test_a2ui_voice_mix_reaches_shaper_offline_pcm(tmp_path):
                 pcm.append(audio.render_block(now=store.laboratory_input.applied_monotonic_s))
                 telemetry = audio.voice_frame()
                 assert telemetry["control_sequence"] == frame.sequence
+                heard.extend(voice["frequency_hz"] for voice in telemetry["voices"]
+                             if voice["harmonic_n"] == 2 and voice["gain_end"] > 0)
                 audible_first |= any(voice["harmonic_n"] == 1 and voice["gain_end"] > 0
                                      for voice in telemetry["voices"])
-        return np.concatenate(pcm), np.array(routed), audible_first
+        return np.concatenate(pcm), np.array(routed), audible_first, np.array(heard)
 
-    original, original_targets, original_first = render(initial, tmp_path / "original")
-    adjusted, adjusted_targets, adjusted_first = render(changed, tmp_path / "adjusted")
-    _, solo_targets, _ = render(solo, tmp_path / "solo")
-    _, output_targets, _ = render(output, tmp_path / "output")
+    original, original_targets, original_first, _ = render(initial, tmp_path / "original")
+    adjusted, adjusted_targets, adjusted_first, _ = render(changed, tmp_path / "adjusted")
+    _, solo_targets, _, _ = render(solo, tmp_path / "solo")
+    output_audio, output_targets, _, output_hz = render(output, tmp_path / "output")
+    tuned_audio, tuned_targets, _, tuned_hz = render(tuned, tmp_path / "tuned")
     assert original_first and not adjusted_first
     assert np.max(original_targets[:, 0]) > 0
     assert not np.any(adjusted_targets[:, 0])
@@ -119,3 +126,7 @@ def test_a2ui_voice_mix_reaches_shaper_offline_pcm(tmp_path):
     np.testing.assert_array_equal(solo_targets[:, 1], adjusted_targets[:, 1])
     assert not np.any(solo_targets[:, [0, *range(2, solo_targets.shape[1])]])
     np.testing.assert_allclose(output_targets, solo_targets * 0.5)
+    np.testing.assert_allclose(tuned_targets, output_targets)
+    assert len(output_hz) and len(output_hz) == len(tuned_hz)
+    np.testing.assert_allclose(tuned_hz, output_hz * (44.4 / 40.4), rtol=1e-6)
+    assert np.max(np.abs(output_audio - tuned_audio)) > 1e-5
