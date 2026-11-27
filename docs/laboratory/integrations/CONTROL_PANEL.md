@@ -550,6 +550,11 @@ running pytest. Pytest's own path configuration reaches the test process,
 while the research workers inherit the environment and can otherwise load
 the installed copy. Multiview's version checks correctly rejected that
 mixed run. The same worker tests passed when both sides used the candidate.
+The Lab and Stage WebSocket selection then recorded 541 passes and one
+skip across two runs, resuming at the first case beyond the initial
+timeout. The repository-wide run remains incomplete. Its aggregator
+failure also reproduced on the migration baseline, and the Pads
+WebSocket case was interrupted after the suite stopped advancing.
 
 `laboratory-control/index.html` and `app.js` are the single frontend source;
 `backend/main.js` is the Node24 HTTP adapter; `backend/agent.py` is the receiving
