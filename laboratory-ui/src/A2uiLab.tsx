@@ -1,12 +1,68 @@
 import {useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
 import {a2uiBase, follow, LabSurfaceView, processor as createProcessor, type LabSurface} from "./A2uiSurface";
+import {VideoFollower, type Playback} from "./videoFollower";
 import "./style.css";
 import "./A2uiLab.css";
 
 const selected = new URLSearchParams(location.search).get("surface");
 const mainSurface = selected === "shaper" || selected === "harmocap" ? selected : "weaver";
 const name = {weaver: "Weaver", shaper: "Shaper", harmocap: "HarMoCAP"}[mainSurface];
+
+type VideoPreview = Playback & {sessionId: string; jobId: string; generation: string};
+
+function HarMoCAPPreview({surface}: {surface: LabSurface}) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [available, setAvailable] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const player = video.current;
+    if (!player) return;
+    let source = "";
+    let target: Playback = {playing: false, position: 0, epoch: 0};
+    const follower = new VideoFollower(player, () => target,
+      () => setError("El navegador no pudo reproducir este video."));
+    const onError = () => {
+      if (source && player.error) setError("No se pudo abrir este video.");
+    };
+    player.addEventListener("error", onError);
+
+    const update = (preview: VideoPreview | undefined) => {
+      const parts = [preview?.sessionId, preview?.jobId, preview?.generation];
+      const next = parts.every(part => typeof part === "string" && /^[0-9a-f]{32}$/.test(part))
+        ? a2uiBase + "harmocap/preview/" + parts.join("/") : "";
+      if (source !== next) {
+        source = next;
+        setError("");
+        setAvailable(!!source);
+        player.pause();
+        if (source) player.src = source;
+        else player.removeAttribute("src");
+        player.load();
+      }
+      if (preview && source) {
+        target = preview;
+        follower.sync();
+      }
+    };
+    const subscription = surface.dataModel.subscribe<VideoPreview>("/videoPreview", update);
+    update(subscription.value);
+    return () => {
+      subscription.unsubscribe();
+      follower.dispose();
+      player.removeEventListener("error", onError);
+      player.pause();
+      player.removeAttribute("src");
+      player.load();
+    };
+  }, [surface]);
+
+  return <section className="harmocap-preview" hidden={!available} aria-label="Vista previa del video">
+    <video ref={video} muted playsInline preload="metadata" aria-label="Video de seguimiento" />
+    {error && <p role="status">{error}</p>}
+  </section>;
+}
 
 function Lab() {
   const [surface, setSurface] = useState<LabSurface>();
@@ -92,6 +148,7 @@ function Lab() {
     <main className="a2ui-lab">
       <a href="./">Laboratorio corporal</a>
       <h1>{name}</h1>
+      {mainSurface === "harmocap" && surface && online && <HarMoCAPPreview surface={surface} />}
       <section aria-label={`Controles de ${name}`} aria-busy={pending} inert={pending || !online}>
         {surface && <LabSurfaceView surface={surface} />}
       </section>

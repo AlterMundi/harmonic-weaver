@@ -256,6 +256,21 @@ class LaboratoryRuntime:
             raise RevisionConflict("La reproducción de video cambió.")
         return job
 
+    def preview_file(self, job_id, generation):
+        with self._lock:
+            if self.kind != "video" or self.job_id != job_id:
+                return None
+            return self.library.preview_file(job_id, generation)
+
+    def video_preview(self, job_id, generation):
+        with self._lock:
+            if self.preview_file(job_id, generation) is None:
+                return None
+            position = self.transport.position()
+            return {"jobId": job_id, "generation": generation, "epoch": self.transport.epoch,
+                    "playing": self.transport.playing,
+                    "position": int(position * 4) / 4 if self.transport.playing else position}
+
     def seek_tracked_video(self, *, job_id, generation, expected_epoch, position_s):
         with self._lock:
             job = self._tracked_video(job_id, generation, expected_epoch)

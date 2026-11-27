@@ -283,7 +283,11 @@ requires its separately selected fixture.
   The development HarMoCAP surface prepares or cancels tracking of videos
   deliberately staged in the workstation's `video-inbox`. A completed job
   appears in the existing tracked source list. It opens paused only after
-  an explicit selection. Browser uploads and manual device indices remain
+  an explicit selection. The local A2UI client also follows the shared
+  transport in a muted preview for supported originals in that folder.
+  A generated MP4 was decoded in two Chromium views that followed shared
+  seek, play and pause. The protected Home relay and real Holodeck
+  receiving remain open. Browser uploads and manual device indices remain
   in the native interface.
 - **Shaper:** master and per-voice gain write the existing Weaver preset.
   Per-voice mute and solo and the Shaper output level use the same preset

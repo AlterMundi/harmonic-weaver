@@ -2,7 +2,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, WebSocket
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import AwareDatetime, Field
 
 from ..a2ui_transport import event_stream, initial_message, local_request, path, project
@@ -504,7 +504,7 @@ def take_controls(takes, export, recording):
     return data, section
 
 
-def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbox):
+def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbox, video_preview):
     source = state.get("source") or {}
     job = source.get("job") or {}
     status, _ = runtime_state(state)
@@ -521,6 +521,8 @@ def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbo
         {"id": "root", "component": "Column", "children": children},
         {"id": "source_status", "component": "Text", "text": path("sourceStatus")},
     ]
+    if video_preview is not None:
+        data["videoPreview"] = {**video_preview, "sessionId": data["sessionId"]}
     if source:
         data["sourceRevision"] = source["revision"]
     if tracked_sources and source.get("kind") != "camera":
@@ -691,9 +693,9 @@ def preset_controls(controls, presets):
 
 
 def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), saved_videos=(), camera=None,
-            capture=None, presets=(), inbox=None):
+            capture=None, presets=(), inbox=None, video_preview=None):
     if surface_id == "harmocap":
-        return tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbox)
+        return tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbox, video_preview)
     controls = controls_state(state)
     body, audio = runtime_state(state)
     voices, voice_components = voice_controls(controls["voices"])
@@ -1034,11 +1036,15 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
             camera = None
             recording = None
             inbox = None
+            video_preview = None
             if surface_id == "harmocap" and runtime is not None:
                 source = state["source"]
                 if perception is not None:
                     inbox = runtime.library.inbox_state()
-                choices = runtime.library.tracked_choices((source.get("job") or {}).get("id"))
+                job = source.get("job") or {}
+                choices = runtime.library.tracked_choices(job.get("id"))
+                if source.get("kind") == "video" and job.get("status") == "ready":
+                    video_preview = runtime.video_preview(job["id"], job["generation"])
                 if source.get("kind") != "camera":
                     saved = runtime.library.saved_choices()
                 if host_camera is not None:
@@ -1050,7 +1056,7 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                     recording["export"] = exports.projection(take["id"] for take in recording["takes"])
             presets = store.preset_choices() if surface_id == "weaver" else ()
             return surface(state, surface_id, tracked_sources=choices, saved_videos=saved,
-                           camera=camera, capture=recording, presets=presets, inbox=inbox)
+                           camera=camera, capture=recording, presets=presets, inbox=inbox, video_preview=video_preview)
 
         @endpoints.get(f"/{surface_id}")
         def read_surface():
@@ -1080,6 +1086,17 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                     "messages": update_messages(*current(), surface_id),
                 }, status_code=409)
             return update_messages(*current(), surface_id)
+
+    @endpoints.get("/harmocap/preview/{session_id}/{job_id}/{generation}")
+    def preview_harmocap(session_id: str, job_id: str, generation: str):
+        file = (runtime.preview_file(job_id, generation)
+                if runtime is not None and store.state.session_id == session_id else None)
+        if file is None:
+            raise HTTPException(404, "La vista previa ya no está disponible.")
+        path, info, mime = file
+        return FileResponse(path, stat_result=info, media_type=mime, headers={
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        })
 
     for surface_id in ("weaver", "shaper", "harmocap"):
         mount_controls(surface_id)

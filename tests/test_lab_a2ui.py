@@ -451,6 +451,19 @@ def test_harmocap_prepares_only_staged_video_and_leaves_source_unselected(tmp_pa
                                                "job_id": job_id, "source_revision": 0})
             assert result.status_code == 200
             assert runtime.job_id == job_id and not runtime.transport.playing
+            prepared = client.get(surface).json()[0]["createSurface"]["dataModel"]["videoPreview"]
+            assert prepared == {"sessionId": store.state.session_id, "jobId": job_id,
+                                "generation": library.snapshot(job_id)["generation"],
+                                "epoch": runtime.transport.epoch, "position": 0, "playing": False}
+            preview = surface + "/preview/" + "/".join(prepared[key] for key in ("sessionId", "jobId", "generation"))
+            ranged = client.get(preview, headers={"Range": "bytes=1-3"})
+            assert ranged.status_code == 206 and ranged.content == b"epl"
+            assert ranged.headers["cache-control"] == "private, no-store"
+            assert client.get(preview + "0").status_code == 404
+            video.write_bytes(b"changed!")
+            assert client.get(preview).status_code == 404
+            assert "videoPreview" not in client.get(surface).json()[0]["createSurface"]["dataModel"]
+
     store.close()
 
 

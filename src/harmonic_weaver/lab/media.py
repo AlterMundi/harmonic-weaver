@@ -22,6 +22,11 @@ from .store import RevisionConflict
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
 PREPARING = {"hashing", "probing", "building"}
+PREVIEW_MIME = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm"}
+
+
+def file_revision(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 @dataclass
@@ -30,6 +35,7 @@ class VideoJob:
     path: Path
     settings: PerceptionSettings
     status: str = "hashing"
+    file_revision: tuple[int, ...] | None = None
     requested_device: str | None = None
     quality: dict | None = None
     media_id: str | None = None
@@ -98,7 +104,7 @@ class VideoLibrary:
                         continue
                     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 512 * 1024**2:
                         continue
-                    identity = (entry.name, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                    identity = (entry.name, *file_revision(info))
                     ident = sha256(repr(identity).encode()).hexdigest()
                     entries[ident] = Path(entry.path)
         except OSError:
@@ -149,13 +155,14 @@ class VideoLibrary:
             except ValueError as exc:
                 raise ValueError("El archivo original ya no está disponible en el equipo.") from exc
             settings = PerceptionSettings.model_validate(asset["perception"])
-            return self._start_job(path, settings, self._load_cached, media_id, cache[1], asset["generation"], cached_only=True)
+            return self._start_job(path.resolve(), settings, self._load_cached, media_id, cache[1], asset["generation"], cached_only=True)
 
     def _start_job(self, path, settings, runner, *arguments, cached_only=False):
         with self._lock:
             if any(j.status in PREPARING for j in self.jobs.values()):
                 raise ValueError("a video extraction is active; cancel it before starting another")
-            job = VideoJob(uuid4().hex, path, settings.model_copy(deep=True), cached_only=cached_only)
+            job = VideoJob(uuid4().hex, path, settings.model_copy(deep=True),
+                           file_revision=file_revision(path.lstat()), cached_only=cached_only)
             job.requested_device = settings.device
             self.jobs[job.id] = job
             self._attempt(job)
@@ -243,6 +250,8 @@ class VideoLibrary:
                     job.worker.stop()
 
     def _finish_job(self, job, cached):
+        if job.file_revision != file_revision(job.path.lstat()):
+            raise ValueError("El video cambió mientras se preparaba.")
         job.frames = cached.frames
         job.times = [frame.source_time_s for frame in cached.frames]
         job.duration_s = cached.manifest["duration_s"]
@@ -371,6 +380,24 @@ class VideoLibrary:
         if worker:
             worker.stop()
         return self.snapshot(job_id)
+
+    def preview_file(self, job_id, generation):
+        """Only a current, tracked original deliberately placed in the host inbox."""
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None or job.status != "ready" or job.generation != generation:
+                return None
+            inbox = self.data_dir.resolve() / "video-inbox"
+            mime = PREVIEW_MIME.get(job.path.suffix.lower())
+            if not mime or inbox.is_symlink() or job.path.parent != inbox:
+                return None
+            try:
+                info = job.path.lstat()
+            except OSError:
+                return None
+            if not stat.S_ISREG(info.st_mode) or file_revision(info) != job.file_revision:
+                return None
+            return job.path, info, mime
 
     def path(self, job_id):
         with self._lock:

@@ -24,3 +24,10 @@
   border: 1px solid #23313e;
   color: #d8e5e9;
 }
+
+.harmocap-preview video {
+  display: block;
+  width: 100%;
+  max-height: 45vh;
+  background: #080e16;
+}

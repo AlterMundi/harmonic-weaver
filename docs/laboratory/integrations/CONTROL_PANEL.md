@@ -195,8 +195,12 @@ the file, its local path or tracking frames. Preparation uses the
 workstation's existing perception profile and one extraction slot. It
 leaves the current source and transport in place, publishes progress,
 supports cancelling the identified job, and offers the result for explicit
-paused selection. Keep the original available for later replay. Browser
-uploads and numeric camera index fallback still use the native body lab.
+paused selection. Keep the original available for later replay. For a selected tracked MP4, M4V or WebM from that folder, the workstation's
+local A2UI page can show the original muted. Play, pause and seek follow
+the shared Lab transport and the file route checks the active session,
+job, generation and original file identity before serving ranges. The
+Home gateway does not carry these media bytes yet. Browser uploads and
+numeric camera index fallback still use the native body lab.
 With a recent observation from the current camera, HarMoCAP selects and
 calibrates a tracked person through the same Lab runtime. Weaver reflects
 the current person and confirmed calibration. Changing camera, losing
