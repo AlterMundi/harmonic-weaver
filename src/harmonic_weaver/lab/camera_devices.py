@@ -107,11 +107,12 @@ class HostCameraControls:
         with self.capture.lock:
             if self.recording():
                 raise ValueError("Detené la grabación antes de cambiar la cámara.")
+            guard = {} if expected_revision is None else {"expected_revision": expected_revision}
             if device_id is not None:
                 device = self.devices().resolve(device_id)
                 return self.runtime.open_camera(device["index"], settings, device_path=device["_path"],
-                                                device_id=device["id"], expected_revision=expected_revision)
-            return self.runtime.open_camera(index, settings, expected_revision=expected_revision)
+                                                device_id=device["id"], **guard)
+            return self.runtime.open_camera(index, settings, **guard)
 
     def start_named(self, device_id, rotation, source_revision):
         return self.start(device_id, None, self.with_rotation(rotation), expected_revision=source_revision)
