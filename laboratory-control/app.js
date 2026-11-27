@@ -7,9 +7,10 @@ const stationService=Object.hasOwn(labels,requestedService)?requestedService:nul
 const surfaceByService={body:'weaver',audio:'spatializer',guitar:'guitar',router:'router'};
 const projection=params.get('projection');
 const projectedSurface=projection===surfaceByService[stationService]||
- (stationService==='body'&&['shaper','rostro'].includes(projection))?projection:null;
-const stationLabel=({shaper:'Shaper',rostro:'Rostro'})[projectedSurface]??labels[stationService];
-const readiness=({shaper:'shaperProjectionReady',rostro:'rostroProjectionReady'})[projectedSurface]??'projectionReady';
+ (stationService==='body'&&['shaper','rostro','harmocap'].includes(projection))?projection:null;
+const stationLabel=({shaper:'Shaper',rostro:'Rostro',harmocap:'HarMoCAP'})[projectedSurface]??labels[stationService];
+const readiness=({shaper:'shaperProjectionReady',rostro:'rostroProjectionReady',harmocap:'harmocapProjectionReady'})[projectedSurface]??'projectionReady';
+const bodyCompanion=['rostro','harmocap'].includes(projectedSurface);
 const showInstrument=stationService==='body'&&params.getAll('service').length===1&&
  params.getAll('view').length===1&&params.get('view')==='instrumento';
 const inProgress=job=>['queued','starting'].includes(job?.phase);
@@ -58,30 +59,30 @@ function render(){
  for(const s of h.services){
   if(projectedSurface&&s.id!==stationService)continue;
   const card=document.createElement('article');card.className='card';
-  const title=document.createElement('h2');title.textContent=projectedSurface==='rostro'?stationLabel:s.label;card.append(title);
+  const title=document.createElement('h2');title.textContent=bodyCompanion?stationLabel:s.label;card.append(title);
   const state=document.createElement('div');state.className='status'+(s.status==='ready'?' ready':'');
   const starting=h.job&&['queued','starting'].includes(h.job.phase)&&h.job.services.includes(s.id);
   state.textContent=s.status==='ready'?'En marcha':starting?'Iniciando…':!s.installed?'Sin instalar':!s.enabled?'No seleccionado':'Detenido';card.append(state);
-  const info=document.createElement('p');info.textContent=projectedSurface==='rostro'?'Afinación compartida del lector facial.':({guitar:'Control del mecanismo y ajustes guardados.',audio:'Entrada de guitarra, bandas y espacio sonoro.',body:'Captura corporal, ruteos y síntesis. La cámara se activa desde su interfaz.',router:'Escenas y rutas del motor independiente.'})[s.id];card.append(info);
+  const info=document.createElement('p');info.textContent=({rostro:'Afinación compartida del lector facial.',harmocap:'Reproducción y calibración del video con seguimiento.'})[projectedSurface]??({guitar:'Control del mecanismo y ajustes guardados.',audio:'Entrada de guitarra, bandas y espacio sonoro.',body:'Captura corporal, ruteos y síntesis. La cámara se activa desde su interfaz.',router:'Escenas y rutas del motor independiente.'})[s.id];card.append(info);
   const result=h.job?.results?.[s.id];if(!stationService&&result?.status==='failed'){const error=document.createElement('p');error.textContent=result.message;card.append(error);}
   const controls=document.createElement('div');controls.className='controls';const start=document.createElement('button');start.textContent=stationService&&stationFailed(h)?'Reintentar':'Iniciar';start.disabled=pending||(stationService&&inProgress(h.job))||starting||s.status==='ready'||!s.enabled||!s.installed;start.onclick=()=>begin(s.id);controls.append(start);
-  if(projectedSurface==='rostro'&&!projectionSelected(h))start.disabled=true;
+  if(bodyCompanion&&!projectionSelected(h))start.disabled=true;
   if(projectedSurface==='spatializer'&&projectionSelected(h)&&s.status==='ready'&&!readyForStation(h,s)){
    if(!stationFailed(h))start.textContent='Preparar controles';
    start.disabled=pending||inProgress(h.job)||!s.enabled||!s.installed;
   }
   const open=document.createElement('a');open.textContent=projectedSurface==='rostro'?'Abrir lector en este equipo':'Abrir interfaz';open.target='_blank';open.rel='noopener';
-  if(s.status==='ready'&&s.url&&(projectedSurface!=='rostro'||(readyForStation(h,s)&&projectionSelected(h)))){
+  if(s.status==='ready'&&s.url&&(!bodyCompanion||(readyForStation(h,s)&&projectionSelected(h)))){
    open.href=s.url;
-   if(s.id==='body'&&(showInstrument||projectedSurface==='rostro')){
+   if(s.id==='body'&&(showInstrument||bodyCompanion)){
     try{
      const target=new URL(s.url,document.baseURI);
      if(target.protocol==='http:'||target.protocol==='https:'){
      if(projectedSurface==='rostro'){
       target.searchParams.set('mode','face');target.searchParams.set('a2ui','1');
-     }else if(projectedSurface==='shaper'&&readyForStation(h,s)&&projectionSelected(h)){
+     }else if(['shaper','harmocap'].includes(projectedSurface)&&readyForStation(h,s)&&projectionSelected(h)){
       target.searchParams.set('mode','a2ui');
-      target.searchParams.set('surface','shaper');
+      target.searchParams.set('surface',projectedSurface);
      }else target.searchParams.set('view','instrumento');
       open.href=target.href;
      }

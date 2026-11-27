@@ -14,8 +14,9 @@ It adopts an existing readiness or start observation. Multiple receivers
 require an explicit selection. A start failure is shown in the workstation
 panel with an explicit retry; refreshes never retry the command. This flow
 uses the existing actor access, CSRF token, constrained receiver and launcher.
-A ready link still opens on the instrument's own workstation. It does not
-mount the instrument's A2UI surface in Holodeck.
+A ready link opens the native interface on the selected workstation. An
+enabled A2UI station hands the same instrument off to Holodeck once the
+receiver confirms that its projection is ready.
 
 ## Existing services, one receiving writer
 
@@ -122,8 +123,8 @@ receivers must keep them within that already authorized audience.
   Lab's action result or its conflict status; the transport never retries
   a write.
 
-The same contract recognizes `shaper`, `rostro` and `spatializer` when selected.
-Weaver, Shaper and Rostro use port 8765. The Guitar read projection uses the existing
+The same contract recognizes `shaper`, `rostro`, `harmocap` and `spatializer` when selected.
+Weaver, Shaper, Rostro and HarMoCAP use port 8765. The Guitar read projection uses the existing
 controller on port 18879. Spatializer uses the loopback projection on
 port 5051 and the existing OSC engine independently of Weaver or Shaper.
 The restricted agent contacts only these fixed endpoints. It cannot forward arbitrary
@@ -138,6 +139,11 @@ The Weaver station opts into the panel handoff with
 `?service=body&view=instrumento&projection=shaper`. Its projection edits
 output level and voice gain, mute and solo through the same preset
 revision writer as Weaver. It does not expose body or video controls.
+The Weaver table opens HarMoCAP with `?service=body&projection=harmocap`.
+The receiver must confirm the HarMoCAP projection independently from Weaver.
+The native link on that panel opens `?mode=a2ui&surface=harmocap` on the selected
+workstation. Start or reuse the shared body service through its configured
+profile. Media selection and camera activation belong to the native body lab.
 Spatializer uses
 `?service=audio&projection=spatializer`. Only after observing a selected,
 projection-enabled receiver ready, the framed panel sends its same-origin
@@ -240,8 +246,17 @@ measured torso scale. Chromium verified the production bundle with a
 disposable tracked-frame fixture. A separate receiving trial verified the
 installed bundle, native calibration record and stale-write rejection on
 Legion. The receiver was idle and stayed idle after qualification. The
-protected panel and room handoff for the dedicated surface remain pending.
-The receiving record retains `index.before.html` and `backend.patch` for
+protected panel `f44419afaa13` and the Weaver table in Holodeck
+`8e71bc158ad6` now expose the dedicated surface. A disposable tracked
+video on Legion confirmed that HarMoCAP can start playback, Weaver sees
+and pauses that playback, and calibration reaches the native owner. The
+protected route requires the existing audience. After fixture removal, the
+panel returned to stopped and reported the projection as unavailable. A
+browser fixture verified one start request from stopped and no automatic
+retry. A human room visit and live camera calibration remain pending.
+Panel rollback is `50c5db775d90`; the agent rollback is
+`agent-before-harmocap.py`. Remove only `harmocap` from the selected
+receiver if withdrawing the surface. The receiving record also retains `index.before.html` and `backend.patch` for
 rollback. The six new content-addressed browser assets leave the preceding
 bundle available while existing browsers finish their work.
 

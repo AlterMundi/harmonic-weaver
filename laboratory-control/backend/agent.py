@@ -16,7 +16,7 @@ HOME=Path.home()
 STATE=HOME/'.local/state/harmonic-lab/web-control'
 LAUNCHER=HOME/'Projects/harmonic-weaver/scripts/open-harmonic-lab.py'
 SERVICES={'guitar':(18879,'Guitarra'),'audio':(5050,'Spatializer'),'body':(8765,'Weaver · HarMoCAP · Shaper'),'router':(8767,'Ruteos de Weaver')}
-PROJECTION_SURFACES = frozenset({'weaver', 'shaper', 'rostro', 'spatializer', 'guitar', 'router'})
+PROJECTION_SURFACES = frozenset({'weaver', 'shaper', 'rostro', 'harmocap', 'spatializer', 'guitar', 'router'})
 PROJECTION_LIMIT = 120 * 1024
 
 
@@ -179,6 +179,7 @@ def snapshot(module=None):
         if name=='body':
             row['shaperProjectionReady']=ready and projection_ready('shaper')
             row['rostroProjectionReady']=ready and projection_ready('rostro')
+            row['harmocapProjectionReady']=ready and projection_ready('harmocap')
         rows.append(row)
     profile=HOME/'.config/harmonic-lab/launch.json'
     config=json.loads(profile.read_text()) if profile.is_file() else {'services':enabled,'environment':{}}
