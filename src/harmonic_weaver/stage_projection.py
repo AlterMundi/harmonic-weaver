@@ -141,6 +141,9 @@ def create_stage_router(stage):
     def check(request):
         if not local_request(request.headers):
             raise HTTPException(403, "Abrí el panel autorizado para acceder a Ruteos.")
+        session = request.query_params.get("session")
+        if session is not None and session != stage.server_stream_id:
+            raise HTTPException(409, "Esta sesión de Ruteos ya no está disponible.")
 
     @router.get("")
     def read(request: Request):

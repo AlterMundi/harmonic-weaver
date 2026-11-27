@@ -26,12 +26,12 @@ function invoke(h,request){return new Promise((resolve,reject)=>{
 function json(res,code,data){res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data));}
 function rawBody(req){return new Promise((resolve,reject)=>{let s='';req.on('data',b=>{s+=b;if(s.length>16384){reject(Error('Solicitud demasiado grande'));req.destroy();}});req.on('end',()=>{try{resolve(JSON.parse(s||'{}'))}catch{reject(Error('Solicitud inválida'))}});});}
 
-function streamProjection(res,h,surface){
+function streamProjection(res,h,surface,binding){
  const key=JSON.stringify([h.id,surface]);
  const count=[...projectionStreams].filter(stream=>stream.key===key).length;
  if(count>=4||projectionStreams.size>=12)
   return json(res,503,{message:'El laboratorio está atendiendo otras vistas.'});
- const child=connectReceiver(h,{op:'projection-events',service:surface});
+ const child=connectReceiver(h,{op:'projection-events',service:surface,...binding});
  const stream={key};
  projectionStreams.add(stream);
  let initial=Buffer.alloc(0);
@@ -76,7 +76,11 @@ async function sendProjection(req,res,u,surface,kind){
  const h=host(u.searchParams.get('host'));
  if(!h||!Array.isArray(h.projectionSurfaces)||!h.projectionSurfaces.includes(surface))
   return json(res,404,{message:'Esta mesa no tiene ese instrumento disponible.'});
- if(kind==='/events')return streamProjection(res,h,surface);
+ const session=u.searchParams.getAll('session');
+ if(session.length&&(surface!=='router'||session.length!==1||!(/^[0-9a-f]{16}$/).test(session[0])))
+  return json(res,422,{message:'La sesión de Ruteos no es válida.'});
+ const binding=session.length?{session:session[0]}:{};
+ if(kind==='/events')return streamProjection(res,h,surface,binding);
  const write=req.method==='POST';
  if(write&&surface==='guitar')
   return json(res,403,{message:'Usá el controlador local para operar la guitarra.'});
@@ -89,13 +93,15 @@ async function sendProjection(req,res,u,surface,kind){
   if(envelope?.version!=='1.0'||envelope.action?.surfaceId!==surface)
    return json(res,422,{message:'La acción pertenece a otro instrumento.'});
   if(pending.has(h.id))return json(res,409,{message:'El equipo está atendiendo otra solicitud.'});
-  const action=invoke(h,{op,service:surface,envelope});
+  const action=invoke(h,{op,service:surface,envelope,...binding});
   pending.set(h.id,action);
   try{result=await action;}finally{
    pending.delete(h.id);
    const entry=projectionReads.get(key);
    if(entry)entry.invalidated=true;
   }
+ }else if(surface==='router'){
+  result=await invoke(h,{op,service:surface,...binding});
  }else{
   let entry=projectionReads.get(key);
   if(entry?.active&&entry.invalidated){

@@ -30,7 +30,12 @@ function stationFailed(h){
 function showStationState(h,s){
  if(!h?.online)return;
  if(!projectionSelected(h)){notice('Esta mesa todavía no está habilitada en '+h.label+'.');return;}
- if(readyForStation(h,s)){notice(stationLabel+' está listo.');return;}
+ if(readyForStation(h,s)){
+  if(projectedSurface==='router'&&s.projectionMode)
+   notice(s.projectionMode==='performance'?'Ruteos de la sesión en vivo.':'Ruteos disponibles para preparar la sesión.');
+  else notice(stationLabel+' está listo.');
+  return;
+ }
  if(!s?.installed){notice('Este instrumento no está instalado en '+h.label+'.');return;}
  if(!s.enabled){notice('Este instrumento está desactivado en '+h.label+'.');return;}
  if(inProgress(h.job)){
@@ -117,7 +122,8 @@ async function refresh(){
    if(!h)notice(data.hosts.length?'Elegí el equipo donde querés usar este instrumento.':'Esta mesa todavía no tiene un equipo configurado.');
    showStationState(h,s);
    if(parent!==window&&h?.online&&readyForStation(h,s)&&projectionSelected(h)){
-    parent.postMessage({type:'harmonic-lab-ready',surface:projectedSurface,host:h.id,csrf},location.origin);
+    parent.postMessage({type:'harmonic-lab-ready',surface:projectedSurface,host:h.id,csrf,
+     ...(projectedSurface==='router'&&s.projectionSession?{session:s.projectionSession}:{})},location.origin);
    }
    if(h?.online&&projectionSelected(h)&&!attemptedStations.has(h.id)){
     attemptedStations.add(h.id);

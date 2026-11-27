@@ -6,10 +6,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 
 HOME=Path.home()
 STATE=HOME/'.local/state/harmonic-lab/web-control'
@@ -19,20 +20,61 @@ PROJECTION_SURFACES = frozenset({'weaver', 'shaper', 'rostro', 'spatializer', 'g
 PROJECTION_LIMIT = 120 * 1024
 
 
-def projection_connection(surface, timeout):
-    port = {'spatializer': 5051, 'guitar': SERVICES['guitar'][0],
-            'router': SERVICES['router'][0]}.get(surface, SERVICES['body'][0])
-    return HTTPConnection('127.0.0.1', port, timeout=timeout)
+def router_session(value):
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{16}', value) is not None
+
+
+def router_target(session=None):
+    for kind, mode in (('body', 'performance'), ('router', 'preparation')):
+        port = SERVICES[kind][0]
+        connection = HTTPConnection('127.0.0.1', port, timeout=.8)
+        try:
+            connection.request('GET', '/health')
+            response = connection.getresponse()
+            if response.status != 200:
+                continue
+            state = json.loads(response.read(2048))
+            identity = state.get('server_stream_id') if isinstance(state, dict) else None
+            if router_session(identity) and state.get('status') == 'ok' and state.get('runtime_mode') == mode:
+                if session is None or session == identity:
+                    return port, identity, mode
+        except (OSError, ValueError, HTTPException):
+            pass
+        finally:
+            connection.close()
+    return None
+
+
+def projection_receiver(request, surface, timeout, *, action=None):
+    session = request.get('session')
+    if 'session' in request and (surface != 'router' or not router_session(session)):
+        raise ValueError('Sesión de ruteos inválida')
+    if surface == 'router':
+        if action is not None:
+            context = action.get('context')
+            identity = context.get('sessionId') if isinstance(context, dict) else None
+            if not router_session(identity) or (session is not None and session != identity):
+                raise ValueError('La acción pertenece a otra sesión de ruteos')
+            session = identity
+        target = router_target(session)
+        if target is None:
+            return None, ''
+        port, identity, _ = target
+        return HTTPConnection('127.0.0.1', port, timeout=timeout), '?session=' + identity
+    port = {'spatializer': 5051, 'guitar': SERVICES['guitar'][0]}.get(surface, SERVICES['body'][0])
+    return HTTPConnection('127.0.0.1', port, timeout=timeout), ''
 
 
 def stream_projection(request):
     surface = request.get('service')
-    if (set(request) != {'op', 'service'} or not isinstance(surface, str)
+    if (set(request) - {'session'} != {'op', 'service'} or not isinstance(surface, str)
             or surface not in PROJECTION_SURFACES):
         raise ValueError('Superficie del laboratorio no admitida')
-    connection = projection_connection(surface, 12)
+    connection, query = projection_receiver(request, surface, 12)
+    if connection is None:
+        raise ValueError('Esta sesión de Ruteos ya no está disponible')
     try:
-        connection.request('GET', f'/api/a2ui/{surface}/events')
+        connection.request('GET', f'/api/a2ui/{surface}/events{query}')
         response = connection.getresponse()
         if (response.status != 200
                 or response.getheader('Content-Type', '').split(';', 1)[0] != 'text/event-stream'):
@@ -55,12 +97,12 @@ def project(request):
     surface = request.get('service')
     write = operation == 'projection-action'
     fields = {'op', 'service', 'envelope'} if write else {'op', 'service'}
-    if set(request) != fields or not isinstance(surface, str) or surface not in PROJECTION_SURFACES:
+    if set(request) - {'session'} != fields or not isinstance(surface, str) or surface not in PROJECTION_SURFACES:
         raise ValueError('Superficie del laboratorio no admitida')
     if write and surface == 'guitar':
         return {'status': 403, 'payload': {'message': 'Usá el controlador local para operar la guitarra.'}}
     path = f'/api/a2ui/{surface}'
-    body = None
+    body = action = None
     if write:
         envelope = request['envelope']
         action = envelope.get('action') if isinstance(envelope, dict) else None
@@ -71,9 +113,12 @@ def project(request):
         body = json.dumps(envelope, allow_nan=False).encode()
         if len(body) > 15 * 1024:
             raise ValueError('Acción del laboratorio demasiado grande')
-    connection = projection_connection(surface, 6)
+    connection, query = projection_receiver(request, surface, 6, action=action)
+    if connection is None:
+        status = 409 if write or 'session' in request else 503
+        return {'status': status, 'payload': {'message': 'Esta sesión de Ruteos ya no está disponible.'}}
     try:
-        connection.request('POST' if write else 'GET', path, body,
+        connection.request('POST' if write else 'GET', path + query, body,
                            {'Content-Type': 'application/json'} if write else {})
         response = connection.getresponse()
         if response.status not in {200, 409}:
@@ -94,9 +139,9 @@ def launcher():
     spec=importlib.util.spec_from_file_location('lab_launcher',LAUNCHER)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
 
-def projection_ready(surface):
+def projection_ready(surface, **binding):
     try:
-        projection=project({'op':'projection-read','service':surface})
+        projection=project({'op':'projection-read','service':surface,**binding})
         if projection['status']!=200:
             return False
         initial=projection['payload'][0]
@@ -112,13 +157,24 @@ def snapshot(module=None):
     for name,(port,label) in SERVICES.items():
         installed=(panel/'run-panel.sh').is_file() if name=='guitar' else (HOME/'Projects/harmonic-weaver/scripts/start-laboratory.sh').is_file()
         if name=='audio':installed=installed and (HOME/'Projects/beacon-spatial/start-beacon.sh').is_file()
-        if name=='router':installed=(HOME/'Projects/harmonic-weaver/scripts/router-session.py').is_file()
-        title={'audio':'Spatializer','body':'Weaver','router':'Harmonic Weaver'}.get(name)
+        if name=='router':
+            target=router_target()
+            installed=(HOME/'Projects/harmonic-weaver/scripts/router-session.py').is_file()
+            row=dict(id=name,label=label,enabled=enabled.get(name,False),installed=installed,
+                     status='stopped' if installed else 'unavailable',url=None,projectionReady=False)
+            if target:
+                stage_port,identity,mode=target
+                row.update(status='ready',url=f'http://localhost:{stage_port}/patchbay',
+                           projectionSession=identity,projectionMode=mode,
+                           projectionReady=projection_ready('router',session=identity))
+            rows.append(row)
+            continue
+        title={'audio':'Spatializer','body':'Weaver'}.get(name)
         ready=module.ready() if name=='guitar' else module.component_ready(port,title)
         row=dict(id=name,label=label,enabled=enabled.get(name,False),installed=installed,status='ready' if ready else 'stopped' if installed else 'unavailable',url=f'http://localhost:{port}/' if ready else None)
         if name=='audio':
             row['projectionReady']=ready and getattr(module,'spatializer_projection_ready',lambda:False)()
-        if name in ('guitar','body','router'):
+        if name in ('guitar','body'):
             row['projectionReady']=ready and projection_ready('weaver' if name=='body' else name)
         if name=='body':
             row['shaperProjectionReady']=ready and projection_ready('shaper')
@@ -142,7 +198,8 @@ def worker(ident,names,projection=None):
         atomic(STATE/'job.json',job)
         for name in names:
             try:
-                if not enabled.get(name,False):result={'status':'not-selected'}
+                if name=='router' and router_target():result={'status':'reused'}
+                elif not enabled.get(name,False):result={'status':'not-selected'}
                 else:
                     result={'status':m.ensure_panel(panel) if name=='guitar' else m.ensure_component(name)}
                     if projection=='spatializer':

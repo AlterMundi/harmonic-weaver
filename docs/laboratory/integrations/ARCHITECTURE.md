@@ -46,10 +46,12 @@ write for the previous session must fail and must never be replayed to it.
 
 1. Make the room's selected workstation resolve instrument, receiver and
    session identity consistently. Ruteos is the first concrete split to
-   resolve. The standalone and live Stage now advertise their purpose at the
-   source. The receiver still needs to select one explicitly and hold that
-   selection for status, view, events and actions. This comes before expanding
-   the patchbay editor.
+   resolve. The receiver prefers a confirmed performance Stage on open, or
+   selects the preparation Stage when the performance is absent. Actions
+   target their own Stage session. The room client carries the same session
+   through reconnection and makes ended sessions visible in place. Keep the
+   installed client and its receiving evidence current before expanding the
+   patchbay editor.
 2. Make the web and room use that same binding for a complete flow from opening
    an instrument to a confirmed domain change. Reuse the existing protected
    gateway, Proyección renderer and launch ownership. The operator overview may

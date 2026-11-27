@@ -260,7 +260,7 @@ launcher and single bounded log from `e04b627`. The router is independent
 of the body session and can run without a camera, output device or guitar.
 It remains unselected until enabled in the receiver's ordinary settings.
 This receiver is for preparation. The [room architecture](ARCHITECTURE.md)
-defines how the panel will select a connected performance Stage and keep that
+defines how the panel selects a connected performance Stage and keeps that
 same identity across views and actions.
 
 The installed Stage now reports `runtime_mode` in health and `runtimeMode`
@@ -269,9 +269,28 @@ stack marks its own connected engine as performance after adapter bring-up.
 A disposable Stage in Legion's installed environment reported preparation
 with the same identity in health and both projection streams, confirmed an
 authoring action through the native socket, and exited. The performance
-path passed software tests with an injected engine. Live selection by the
-panel and physical instrument qualification remain pending. The receiving
+path passed software tests with an injected engine. Physical instrument
+qualification remains pending. The receiving
 rollback is the reverse of `stage-context.patch` in the router record.
+
+Protected panel `f8e4e846647d` and Legion agent `9fc0ea5c30ac` prefer
+the existing performance Stage when it is ready. Opening a new router view
+can use preparation when no performance is running and preparation is enabled.
+The current session identifier stays with each typed action and with a pinned
+read or event stream. If the session ends, its action returns a conflict and
+cannot reach the other Stage. The native patchbay link opens the selected
+instance. The saved Legion profile still disables preparation. An installed
+readback confirmed the ready-only link policy, unavailable stale session and
+unchanged private audience. The panel rollback is `b918ea226e7f`; the receiving
+record retains `agent-before-stage-binding.py` and reversible `stage-pin.patch`.
+
+Two isolated Stage processes verified preference, independent revisions, and
+stale-session rejection using the installed Legion agent. A Chromium fixture
+used the Holodeck renderer and actual A2UI gateway with local transport in
+place of SSH. After a successful live write, it showed the ended session in
+place and requested the same session on reconnect. This client change is
+recorded as Holodeck `37c6e3b` and awaits the next protected room release.
+Authenticated room and physical signal verification remain pending.
 
 The `router` A2UI surface talks to the same Stage factory as the native
 patchbay. It reads the active scene, paused-output status, named scenes

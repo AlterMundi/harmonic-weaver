@@ -33,6 +33,9 @@ def test_router_projection_identifies_the_stage_mode(mode, label):
         state = projection["dataModel"]["confirmed"]
         assert health["runtime_mode"] == state["runtimeMode"] == mode
         assert health["server_stream_id"] == state["sessionId"]
+        assert client.get("/api/a2ui/router", params={"session": state["sessionId"]}).status_code == 200
+        for path in ("/api/a2ui/router", "/api/a2ui/router/events"):
+            assert client.get(path, params={"session": "replaced"}).status_code == 409
         assert next(component["text"] for component in projection["components"]
                     if component["id"] == "stage_mode") == label
 
