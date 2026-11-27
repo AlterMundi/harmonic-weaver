@@ -40,6 +40,18 @@ class SetOutputGain(RevisionTarget):
     gain: Number = Field(ge=0, le=4)
 
 
+class SetPerformanceControl(RevisionTarget):
+    action: Literal["setPerformanceControl"] = "setPerformanceControl"
+    control: Literal["expression", "transient_mix"]
+    value: Number = Field(ge=-1, le=10)
+
+
+class ApplyMacro(RevisionTarget):
+    action: Literal["applyMacro"] = "applyMacro"
+    macro_id: Identifier
+    value: Number = Field(ge=0, le=1)
+
+
 class History(RevisionTarget):
     action: Literal["undo", "redo"]
 
@@ -157,7 +169,7 @@ class SetFaceFundamental(RevisionTarget):
     fundamental_hz: Number = Field(ge=FACE_HOME_HZ, le=FACE_MAX_HZ)
 
 
-Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | History |
+Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetPerformanceControl | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson |
                     StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport | ApplySavedPreset | SavePresetCopy,
@@ -195,6 +207,8 @@ def controls_state(state):
         "fundamental_hz": preset["fundamental_hz"],
         "master": preset["master"],
         "output_gain": preset["output_gain"],
+        "performance": {"expression": preset["expression"], "transient_mix": preset["transient_mix"]},
+        "macros": [{key: macro[key] for key in ("id", "label", "value")} for macro in preset["macros"]],
         "voices": [{key: voice[key] for key in ("id", "label", "gain", "muted", "solo")} for voice in preset["voices"]],
         "can_undo": state["can_undo"],
         "can_redo": state["can_redo"],
@@ -272,6 +286,8 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
 
     if isinstance(command, History):
         return store.history(command.revision, redo=command.action == "redo")
+    if isinstance(command, ApplyMacro):
+        return store.apply_macro(command.macro_id, command.value, command.revision)
 
     preset, current_revision, _ = store.configuration()
     if command.revision != current_revision:
@@ -281,6 +297,8 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         document["master"] = command.master
     elif isinstance(command, SetOutputGain):
         document["output_gain"] = command.gain
+    elif isinstance(command, SetPerformanceControl):
+        document[command.control] = command.value
     else:
         voice = next((voice for voice in document["voices"] if voice["id"] == command.voice), None)
         if voice is None:

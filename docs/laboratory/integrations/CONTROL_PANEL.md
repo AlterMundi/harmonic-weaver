@@ -40,6 +40,14 @@ without replacing the applied configuration. The receiving patch is
 prepared. The active Legion session was left in use, so the preset library
 is pending installation and live acceptance.
 
+The performance controls were exercised in the Holodeck renderer and
+native web projection against a disposable Weaver Lab. The intensity
+macro changed the shared master setting, and a change to transient mix
+in the web view was reflected in the room renderer. The combined source
+patch for presets and performance passed an apply check against the
+current Legion checkout. The installed audio engine was still running;
+no receiver files were changed.
+
 ## Existing services, one receiving writer
 
 The Home HTTP service uses its existing deployment capability and access checks;

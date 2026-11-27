@@ -121,6 +121,12 @@ calibration policies remain explicit choices. `savePresetCopy` saves the
 committed settings and active calibration under a new name. It preserves
 the currently applied preset and rejects a name already in use.
 
+Weaver also sends the active preset's macros and the expression and
+transient mix controls. `applyMacro` passes an ID and a value from zero to
+one to the native macro writer. Target mappings stay in the active preset.
+`setPerformanceControl` uses the configuration writer for expression and
+transient mix. Both check the observed session and configuration revision.
+
 ## Protocol and renderer
 
 The service sends A2UI 1.0 envelopes with the canonical Basic catalog.

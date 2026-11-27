@@ -12,7 +12,7 @@ from .controls import (
     CalibrateVideo, History, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
-    ApplySavedPreset, SavePresetCopy,
+    ApplySavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl,
     SpatializerChange, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
@@ -52,6 +52,20 @@ class ApplyPresetContext(PresetContext):
 
 class CopyPresetContext(PresetContext):
     name: str = Field(min_length=1, max_length=100)
+
+
+class PerformanceContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0, strict=True)
+    control: Literal["expression", "transient_mix"]
+    value: Number = Field(ge=-1, le=10)
+
+
+class MacroContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0, strict=True)
+    macroId: str = Field(min_length=1, max_length=80)
+    value: Number = Field(ge=0, le=1)
 
 
 class VideoSessionContext(Contract):
@@ -138,11 +152,12 @@ class Action(Contract):
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
                   "startHostCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
                   "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport", "openSavedVideo",
-                  "applySavedPreset", "savePresetCopy"]
+                  "applySavedPreset", "savePresetCopy", "setPerformanceControl", "applyMacro"]
     surfaceId: ControlSurface
-    sourceComponentId: str = Field(max_length=24)
+    sourceComponentId: str = Field(max_length=96)
     timestamp: AwareDatetime = Field(strict=False)
-    context: (ActionContext | ApplyPresetContext | CopyPresetContext | VideoContext | SeekContext | PersonContext | CalibrationContext |
+    context: (ActionContext | ApplyPresetContext | CopyPresetContext | PerformanceContext | MacroContext |
+              VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | PrepareTakeContext | CancelExportContext |
               SavedVideoContext | SourceContext)
@@ -564,6 +579,39 @@ def tracking_surface(state, tracked_sources, saved_videos, camera, capture):
     return data, components
 
 
+def performance_controls(controls):
+    children = []
+    section = [{"id": "performance_controls", "component": "Column", "children": children}]
+    values = controls["performance"]
+    for control, label, low, high, steps in (
+        ("expression", "Realce expresivo", -1, 10, 1100),
+        ("transient_mix", "Articulación · mezcla de transientes", 0, 1, 100),
+    ):
+        apply = "apply_" + control
+        bound = path("performance/" + control)
+        children.extend([control, apply])
+        section.extend([
+            {"id": control, "component": "Slider", "label": label, "min": low, "max": high,
+             "steps": steps, "value": bound},
+            *button(apply, "Aplicar " + label.lower(), "setPerformanceControl", control=control, value=bound),
+        ])
+    presets_macros = controls["macros"]
+    macros = {macro["id"]: macro["value"] for macro in presets_macros}
+    if macros:
+        children.append("preset_macros_title")
+        section.append({"id": "preset_macros_title", "component": "Text", "text": "Macros del preset"})
+    for macro in presets_macros:
+        ident, label = macro["id"], macro["label"][:100]
+        slider, apply = "macro_" + ident, "apply_macro_" + ident
+        bound = path("macros/" + ident)
+        children.extend([slider, apply])
+        section.extend([
+            {"id": slider, "component": "Slider", "label": label, "min": 0, "max": 1, "steps": 100, "value": bound},
+            *button(apply, "Aplicar " + label, "applyMacro", macroId=ident, value=bound),
+        ])
+    return {"performance": values, "macros": macros}, section
+
+
 def preset_controls(controls, presets):
     revision = controls["source_revision"]
     person = controls["person_id"]
@@ -684,6 +732,10 @@ def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), 
         data["video"], video_components = video_control(controls["video"])
         components[0]["children"].append("video_transport")
         components.extend(video_components)
+    performance, performance_section = performance_controls(controls)
+    data.update(performance)
+    components[0]["children"].append("performance_controls")
+    components.extend(performance_section)
     preset_data, library = preset_controls(controls, presets)
     data.update(preset_data)
     components[0]["children"].append("preset_library")
@@ -702,6 +754,10 @@ def domain_command(action: Action):
     context = action.context
     target = {"session_id": context.sessionId}
     pair = action.name, action.sourceComponentId
+    if isinstance(context, PerformanceContext) and pair == ("setPerformanceControl", "apply_" + context.control):
+        return SetPerformanceControl(**target, revision=context.revision, control=context.control, value=context.value)
+    if isinstance(context, MacroContext) and pair == ("applyMacro", "apply_macro_" + context.macroId):
+        return ApplyMacro(**target, revision=context.revision, macro_id=context.macroId, value=context.value)
     if isinstance(context, PresetContext):
         target.update(revision=context.revision, source_revision=None if context.sourceRevision == -1 else context.sourceRevision,
                       person_id=context.personId or None, calibration_id=context.calibrationId or None)

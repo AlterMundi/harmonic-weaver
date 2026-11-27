@@ -122,6 +122,38 @@ def test_preset_library_shares_native_choices_and_saves_a_copy(tmp_path):
         assert {row["name"] for row in client.get("/api/lab/controls").json()["saved_presets"]} == {"Ensayo", "Copia"}
 
 
+def test_weaver_macros_and_performance_use_the_same_revision_and_native_mapping(tmp_path):
+    from harmonic_weaver.lab.contracts import Macro, MacroTarget, Preset
+
+    ident = "performance-intensity-with-a-long-stable-id"
+    preset = Preset(macros=[Macro(id=ident, label="Intensidad", value=.7, targets=[
+        MacroTarget(path="master", minimum=0., maximum=1.),
+        MacroTarget(path="expression", minimum=0., maximum=5.),
+    ])])
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        assert client.put("/api/configuration", json={"preset": preset.model_dump(), "expected_revision": 0}).status_code == 200
+        with client.websocket_connect("ws://127.0.0.1/api/a2ui/weaver/live") as second:
+            view = second.receive_json()[0]["createSurface"]
+            assert view["dataModel"]["macros"][ident] == .7
+            assert action(client, "applyMacro", "apply_macro_other", 1, macroId=ident, value=.4).status_code == 422
+            changed = action(client, "applyMacro", "apply_macro_" + ident, 1, macroId=ident, value=.4)
+            assert changed.status_code == 200
+            streamed = second.receive_json()[0]["updateDataModel"]["value"]
+            assert streamed["macros"][ident] == .4
+            assert streamed["master"] == .4 and streamed["performance"]["expression"] == 2.
+            assert action(client, "applyMacro", "apply_macro_" + ident, 1, macroId=ident, value=.8).status_code == 409
+            native = client.post(f"/api/macros/{ident}", json={"expected_revision": 2, "value": .2})
+            assert native.status_code == 200
+            assert second.receive_json()[0]["updateDataModel"]["value"]["master"] == .2
+            assert action(client, "setPerformanceControl", "apply_transient_mix", 3,
+                          control="transient_mix", value=2).status_code == 422
+            changed = action(client, "setPerformanceControl", "apply_transient_mix", 3,
+                             control="transient_mix", value=.35)
+            assert changed.status_code == 200
+            assert second.receive_json()[0]["updateDataModel"]["value"]["performance"]["transient_mix"] == .35
+            assert client.get("/api/lab/controls").json()["performance"]["transient_mix"] == .35
+
+
 def test_spatializer_readback_uses_its_loopback_osc_contract(tmp_path):
     import socket
     from concurrent.futures import ThreadPoolExecutor
