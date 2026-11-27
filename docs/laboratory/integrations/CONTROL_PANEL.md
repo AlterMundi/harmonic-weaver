@@ -533,6 +533,14 @@ trials left all source files and unrelated operator settings intact.
 Use the exact candidate against Legion's actual checkout when access
 returns. The archive and trial do not represent an installation.
 
+The matching Spatializer receiver candidate is `86713eec211f`, with
+archive digest starting `3e53aa1409b6`. It carries the six changed runtime
+files for the launcher, routing, DSP and web interface. Its read-only
+check passed against upstream files, a partially updated checkout,
+an already-current checkout and a checkout with an unrecognized local
+edit. All 17 selected launcher, routing and tuning tests passed.
+Neither receiving package has been applied to Legion.
+
 The current protected panel returns online status for the gateway
 itself and reports Legion offline. The established Linux SSH path
 returns “No route to host” through the existing ZeroTier interface,
