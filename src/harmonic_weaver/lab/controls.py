@@ -72,10 +72,23 @@ class CalibrateVideo(VideoTarget):
     previous_calibration_id: str | None = Field(max_length=128)
 
 
-class SelectTrackedSource(SessionTarget):
-    action: Literal["selectTrackedSource"] = "selectTrackedSource"
+class SourceTarget(SessionTarget):
     source_revision: int = Field(ge=0)
+
+
+class SelectTrackedSource(SourceTarget):
+    action: Literal["selectTrackedSource"] = "selectTrackedSource"
     job_id: str = Field(min_length=1, max_length=128)
+
+
+class StartHostCamera(SourceTarget):
+    action: Literal["startHostCamera"] = "startHostCamera"
+    device_id: str = Field(pattern=r"^cam-[a-f0-9]{32}$")
+    rotation: Literal[0, 90, 180, 270]
+
+
+class StopHostCamera(SourceTarget):
+    action: Literal["stopHostCamera"] = "stopHostCamera"
 
 
 class SetFaceFundamental(RevisionTarget):
@@ -84,7 +97,8 @@ class SetFaceFundamental(RevisionTarget):
 
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | History |
-                    SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource,
+                    SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource |
+                    StartHostCamera | StopHostCamera,
                     Field(discriminator="action")]
 
 
@@ -127,9 +141,15 @@ def controls_state(state):
     }
 
 
-def apply_control(store: SessionStore, command: Command, runtime=None):
+def apply_control(store: SessionStore, command: Command, runtime=None, *, host_camera=None):
     if command.session_id != store.state.session_id:
         raise RevisionConflict("La sesión de laboratorio cambió.")
+    if isinstance(command, (StartHostCamera, StopHostCamera)):
+        if host_camera is None:
+            raise ValueError("Los controles de cámara del laboratorio no están disponibles.")
+        if isinstance(command, StartHostCamera):
+            return host_camera.start_named(command.device_id, command.rotation, command.source_revision)
+        return host_camera.stop_camera(command.source_revision)
     if isinstance(command, SelectTrackedSource):
         if runtime is None:
             raise ValueError("El motor corporal no está disponible.")

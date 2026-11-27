@@ -257,6 +257,10 @@ class CaptureSession:
     def snapshot(self):
         return json.loads(json.dumps(dict(self.job))) if self.job else {'status':'idle'}
 
+    def recording_active(self):
+        job = self.job
+        return job is not None and job["status"] in {"starting", "recording", "stopping"}
+
     def list(self):
         return [json.loads(json.dumps(dict(j))) for j in list(self.jobs.values())]
 

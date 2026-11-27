@@ -91,8 +91,7 @@ class LaboratoryRuntime:
 
     def select_tracked_source(self, *, job_id, source_revision):
         with self._source_lock:
-            if source_revision != self.source_revision:
-                raise RevisionConflict("La fuente de movimiento cambió.")
+            self._expect_source(source_revision)
             if self.kind == "camera":
                 raise ValueError("Cerrá la cámara en el laboratorio corporal antes de cambiar a video.")
             job = self.library.tracked_job(job_id)
@@ -119,8 +118,19 @@ class LaboratoryRuntime:
         self.restore_error = None
         return job
 
-    def open_camera(self, index, settings, *, device_path=None, device_id=None):
+    def open_camera(self, index, settings, *, device_path=None, device_id=None, expected_revision=None):
         with self._source_lock:
+            self._expect_source(expected_revision)
+            if expected_revision is not None and self.kind == "camera":
+                current = self.camera.snapshot()
+                if current.get("device_id") == device_id:
+                    if (current.get("status") in {"warming", "ready"}
+                            and current.get("rotation_degrees") == settings.camera_rotation_degrees
+                            and (current.get("sample_age_ms") or 0) <= 2000):
+                        return current
+                    if current.get("perception"):
+                        settings = PerceptionSettings.model_validate(current["perception"]).model_copy(
+                            update={"camera_rotation_degrees": settings.camera_rotation_degrees})
             return self._activate_camera(index, settings, device_path=device_path, device_id=device_id)
 
     def _activate_camera(self, index, settings, *, device_path, device_id):
@@ -144,9 +154,16 @@ class LaboratoryRuntime:
         self.store.remember_video(None)
         return self.camera.snapshot()
 
-    def close_source(self):
+    def close_source(self, *, expected_revision=None, camera_only=False):
         with self._source_lock:
+            self._expect_source(expected_revision)
+            if camera_only and self.kind != "camera":
+                raise RevisionConflict("La fuente actual ya no es una cámara.")
             self._close_source()
+
+    def _expect_source(self, revision):
+        if revision is not None and revision != self.source_revision:
+            raise RevisionConflict("La fuente de movimiento cambió.")
 
     def _close_source(self):
         self.store.remember_video(None)

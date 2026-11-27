@@ -316,6 +316,105 @@ def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
         store.close()
 
 
+def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tmp_path, monkeypatch):
+    from contextlib import closing
+    from harmonic_weaver.lab.capture import CaptureSession
+    from harmonic_weaver.lab.contracts import PerceptionSettings
+    from harmonic_weaver.lab.routing import PreparedRoutes
+    from harmonic_weaver.lab.runtime import LaboratoryRuntime
+    from harmonic_weaver.lab.store import SessionStore
+
+    device = "cam-" + "a" * 32
+    row = {"id": device, "label": "Cámara de prueba", "index": 1,
+           "available": True, "_path": "/private/fake-camera"}
+
+    class Inventory:
+        def snapshot(self):
+            return {"supported": True, "cameras": [row]}
+
+        def resolve(self, identifier):
+            if identifier != device:
+                raise ValueError("La cámara ya no está conectada.")
+            return row
+
+    class Camera:
+        active = {}
+        starts = 0
+
+        def start(self, index, settings, *, device_path=None, device_id=None):
+            assert device_path == row["_path"]
+            self.starts += 1
+            self.active = {"status": "warming", "device_id": device_id, "index": index,
+                           "rotation_degrees": settings.camera_rotation_degrees, "perception": settings.model_dump()}
+
+        def close(self):
+            self.active = {}
+
+        def latest(self):
+            return None
+
+        def snapshot(self):
+            return self.active.copy()
+
+    class Silence:
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+        def submit(self, targets, revision):
+            pass
+
+        def snapshot(self):
+            return {"shaper": {"applied_revision": -1, "audio_disabled": True}}
+
+    camera = Camera()
+    settings = PerceptionSettings(checkpoint="/private/fixture.pt")
+    with closing(SessionStore(tmp_path, prepare=PreparedRoutes)) as store:
+        runtime = LaboratoryRuntime(store, camera=camera, audio=Silence())
+        app = create_app(tmp_path, store=store, runtime=runtime, perception=settings)
+        app.state.camera_devices = Inventory()
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            def view():
+                response = client.get("/api/a2ui/harmocap")
+                assert "/private/" not in response.text
+                return response.json()[0]["createSurface"]
+
+            def send(name, component, revision, **context):
+                return client.post("/api/a2ui/harmocap/actions", json={"version": "1.0", "action": {
+                    "name": name, "surfaceId": "harmocap", "sourceComponentId": component,
+                    "timestamp": "2026-11-27T00:00:00Z",
+                    "context": {"sessionId": store.state.session_id, "sourceRevision": revision, **context},
+                }})
+
+            initial = view()["dataModel"]
+            assert initial["cameraDevice"] == [device]
+            assert camera.starts == 0
+            target = dict(device=[device], rotation=["90"])
+            assert send("startHostCamera", "start_camera", initial["sourceRevision"], **target).status_code == 200
+            assert send("startHostCamera", "start_camera", initial["sourceRevision"], **target).status_code == 409
+            current = view()["dataModel"]
+            assert current["cameraRotation"] == ["90"]
+            assert "Preparando la cámara" in current["cameraStatus"]
+            assert send("startHostCamera", "start_camera", current["sourceRevision"], **target).status_code == 200
+            assert camera.starts == 1
+            assert client.get("/api/state").json()["source"]["camera"]["rotation_degrees"] == 90
+            camera.active.update(status="error", error="/private/camera-error")
+            assert "No se pudo abrir" in view()["dataModel"]["cameraStatus"]
+
+            with monkeypatch.context() as guard:
+                guard.setattr(CaptureSession, "recording_active", lambda self: True)
+                assert send("stopHostCamera", "stop_camera", current["sourceRevision"]).status_code == 422
+                assert camera.active
+                assert all(c["id"] != "stop_camera" for c in view()["components"])
+            result = client.post("/api/lab/controls", json={"action": "stopHostCamera",
+                "session_id": store.state.session_id, "source_revision": current["sourceRevision"]})
+            assert result.status_code == 200 and result.json()["host_camera"]["status"] == "idle"
+            assert not camera.active
+            assert view()["dataModel"]["cameraStatus"] == "Cámara del equipo apagada"
+
+
 @pytest.mark.parametrize("standalone", [False, True])
 def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path, standalone):
     import socket

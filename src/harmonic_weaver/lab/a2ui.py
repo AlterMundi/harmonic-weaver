@@ -10,7 +10,7 @@ from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIAL
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
 from .controls import (
     CalibrateVideo, History, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
-    SetVideoPlaying, SetVoiceGain, SetVoiceSwitch,
+    SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StopHostCamera,
     SpatializerChange, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
@@ -18,7 +18,7 @@ from .store import RevisionConflict, SessionStore
 SURFACE = "weaver"
 ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
-TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource"}
+TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "stopHostCamera"}
 HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", *TRACKING_ACTIONS}
 OPERATIONS = {"apply_master": "setMaster", "apply_output": "setOutputGain", "undo": "undo", "redo": "redo"}
 
@@ -58,19 +58,29 @@ class CalibrationContext(VideoSessionContext):
     previousCalibrationId: str = Field(max_length=128)
 
 
-class TrackedSourceContext(Contract):
+class SourceContext(Contract):
     sessionId: str = Field(min_length=1, max_length=128)
     sourceRevision: int = Field(ge=0)
+
+
+class TrackedSourceContext(SourceContext):
     selectedJob: list[str] = Field(min_length=1, max_length=1)
+
+
+class StartCameraContext(SourceContext):
+    device: list[str] = Field(min_length=1, max_length=1)
+    rotation: list[Literal["0", "90", "180", "270"]] = Field(min_length=1, max_length=1)
 
 
 class Action(Contract):
     name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
-                  "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource"]
+                  "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
+                  "startHostCamera", "stopHostCamera"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
-    context: ActionContext | VideoContext | SeekContext | PersonContext | CalibrationContext | TrackedSourceContext
+    context: (ActionContext | VideoContext | SeekContext | PersonContext | CalibrationContext |
+              TrackedSourceContext | StartCameraContext | SourceContext)
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -218,7 +228,58 @@ def video_control(video):
     return data, components
 
 
-def tracking_surface(state, tracked_sources):
+CAMERA_ORIENTATIONS = {"0": "Horizontal", "90": "Vertical · giro a la derecha",
+                       "180": "Horizontal · invertida", "270": "Vertical · giro a la izquierda"}
+
+
+def camera_controls(camera, source):
+    target = {"sessionId": path("sessionId"), "sourceRevision": path("sourceRevision")}
+    status = {
+        "warming": "Preparando la cámara del equipo…",
+        "error": "No se pudo abrir la cámara. Revisá la conexión o si otra aplicación la está usando.",
+        "stalled": "La cámara dejó de enviar imágenes. Revisá la conexión.",
+        "ready": "Cámara del equipo en vivo",
+        "idle": "Cámara del equipo apagada",
+    }.get(camera["status"], "Cámara del equipo sin confirmar")
+    data = {"cameraStatus": status}
+    root = {"id": "host_camera", "component": "Column", "children": ["camera_status"]}
+    components = [root, {"id": "camera_status", "component": "Text", "text": path("cameraStatus")}]
+    children = root["children"]
+    message = None
+    if camera["recording"]:
+        message = "Detené la grabación antes de cambiar o apagar la cámara."
+    elif not camera["supported"]:
+        message = "Elegí la cámara desde el laboratorio corporal del equipo."
+    elif not camera["configured"]:
+        message = "Configurá el seguimiento en el equipo del laboratorio."
+    elif not camera["cameras"]:
+        message = "El equipo no tiene una cámara disponible. Revisá la conexión y sus permisos."
+    else:
+        cameras = camera["cameras"]
+        active = camera["active_device"]
+        default = active if any(c["id"] == active for c in cameras) else cameras[0]["id"] if len(cameras) == 1 else None
+        data.update(cameraDevice=[default] if default else [], cameraRotation=[str(camera["rotation"])])
+        children.extend(["camera_choice", "camera_rotation", "start_camera"])
+        components.extend([
+            {"id": "camera_choice", "component": "ChoicePicker", "label": "Cámara conectada al equipo",
+             "variant": "mutuallyExclusive", "value": path("cameraDevice"),
+             "options": [{"label": f"{c['label']} · cámara {c['index']}", "value": c["id"]} for c in cameras]},
+            {"id": "camera_rotation", "component": "ChoicePicker", "label": "Orientación",
+             "variant": "mutuallyExclusive", "value": path("cameraRotation"),
+             "options": [{"label": label, "value": value} for value, label in CAMERA_ORIENTATIONS.items()]},
+            *button("start_camera", "Usar cámara del equipo", "startHostCamera", revision=False, **target,
+                    device=path("cameraDevice"), rotation=path("cameraRotation")),
+        ])
+    if message:
+        children.append("camera_availability")
+        components.append({"id": "camera_availability", "component": "Text", "text": message})
+    if source.get("kind") == "camera" and not camera["recording"]:
+        children.append("stop_camera")
+        components.extend(button("stop_camera", "Apagar cámara del equipo", "stopHostCamera", revision=False, **target))
+    return data, components
+
+
+def tracking_surface(state, tracked_sources, camera):
     source = state.get("source") or {}
     job = source.get("job") or {}
     status, _ = runtime_state(state)
@@ -231,8 +292,10 @@ def tracking_surface(state, tracked_sources):
         {"id": "root", "component": "Column", "children": children},
         {"id": "source_status", "component": "Text", "text": path("sourceStatus")},
     ]
+    if source:
+        data["sourceRevision"] = source["revision"]
     if tracked_sources and source.get("kind") != "camera":
-        data.update(sourceRevision=source["revision"], selectedJob=[job["id"]] if job.get("status") == "ready" else [])
+        data["selectedJob"] = [job["id"]] if job.get("status") == "ready" else []
         children.extend(["tracked_source", "apply_source"])
         components.extend([
             {"id": "tracked_source", "component": "ChoicePicker", "label": "Videos con seguimiento listo",
@@ -241,9 +304,14 @@ def tracking_surface(state, tracked_sources):
             *button("apply_source", "Usar este video", "selectTrackedSource", revision=False,
                     sessionId=path("sessionId"), sourceRevision=path("sourceRevision"), selectedJob=path("selectedJob")),
         ])
+    if camera is not None:
+        camera_data, section = camera_controls(camera, source)
+        data.update(camera_data)
+        components.extend(section)
+        children.append("host_camera")
     children.append("source_operator")
     components.append({"id": "source_operator", "component": "Text",
-                       "text": "Para usar una cámara o preparar otro video, abrí el laboratorio corporal del equipo."})
+                       "text": "Para preparar otro video, abrí el laboratorio corporal del equipo."})
     video = controls_state(state)["video"]
     if video is None:
         return data, components
@@ -265,9 +333,9 @@ def tracking_surface(state, tracked_sources):
     return data, components
 
 
-def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=()):
+def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), camera=None):
     if surface_id == "harmocap":
-        return tracking_surface(state, tracked_sources)
+        return tracking_surface(state, tracked_sources, camera)
     controls = controls_state(state)
     body, audio = runtime_state(state)
     voices, voice_components = voice_controls(controls["voices"])
@@ -344,6 +412,13 @@ def domain_command(action: Action):
         if (action.name, action.sourceComponentId) != ("selectTrackedSource", "apply_source"):
             raise ValueError("El control no corresponde a la fuente de video.")
         return SelectTrackedSource(**target, source_revision=context.sourceRevision, job_id=context.selectedJob[0])
+    if isinstance(context, SourceContext):
+        target["source_revision"] = context.sourceRevision
+        if (action.name, action.sourceComponentId) == ("startHostCamera", "start_camera") and isinstance(context, StartCameraContext):
+            return StartHostCamera(**target, device_id=context.device[0], rotation=int(context.rotation[0]))
+        if (action.name, action.sourceComponentId) == ("stopHostCamera", "stop_camera") and type(context) is SourceContext:
+            return StopHostCamera(**target)
+        raise ValueError("El control no corresponde a la cámara.")
     if isinstance(context, VideoSessionContext):
         target.update(job_id=context.jobId, generation=context.generation, epoch=context.epoch)
         if (action.name, action.sourceComponentId) == ("setVideoPlaying", "toggle_video") and isinstance(context, VideoContext):
@@ -509,7 +584,7 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
 
 
 def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None, local_request,
-           runtime=None, spatializer_write=False):
+           runtime=None, spatializer_write=False, *, host_camera=None):
     endpoints = APIRouter()
     native = APIRouter()
 
@@ -517,10 +592,13 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
         def current():
             state = snapshot()
             choices = ()
+            camera = None
             if surface_id == "harmocap" and runtime is not None:
-                active = ((state.get("source") or {}).get("job") or {}).get("id")
-                choices = runtime.library.tracked_choices(active)
-            return surface(state, surface_id, tracked_sources=choices)
+                source = state["source"]
+                choices = runtime.library.tracked_choices((source.get("job") or {}).get("id"))
+                if host_camera is not None:
+                    camera = host_camera.projection(source)
+            return surface(state, surface_id, tracked_sources=choices, camera=camera)
 
         @endpoints.get(f"/{surface_id}")
         def read_surface():
@@ -543,7 +621,7 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                     or (action.name in TRACKING_ACTIONS and surface_id != "harmocap")):
                 raise HTTPException(422, "El control no pertenece a este instrumento.")
             try:
-                apply_control(store, domain_command(action), runtime)
+                apply_control(store, domain_command(action), runtime, host_camera=host_camera)
             except RevisionConflict:
                 return JSONResponse({
                     "message": "El laboratorio cambió en otra interfaz. Revisá el estado y volvé a intentarlo.",

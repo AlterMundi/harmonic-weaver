@@ -21,7 +21,7 @@ from .evaluation.pcm import PCMSettings
 from .evaluation.profiles import EvaluationProfile
 from .evaluation.packages import PackageService, Selection as PackageSelection, CreateRequest as PackageCreateRequest, preview as package_preview
 from .evaluation.video_export import Settings as ComparisonExportSettings
-from .camera_devices import CameraDevices
+from .camera_devices import CameraDevices, HostCameraControls
 from .capture import CaptureSettings, CaptureSession
 from .capture_export import ExportSettings, CaptureExports
 from .capture_profiles import CaptureProfile
@@ -420,6 +420,7 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
     app.state.session_store = session
     app.state.runtime = runtime
     app.state.camera_devices = CameraDevices()
+    host_camera = HostCameraControls(lambda: app.state.camera_devices, runtime, capture, perception) if runtime else None
 
     @app.middleware("http")
     async def local_origin(request: Request, call_next):
@@ -452,20 +453,28 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
             state.update(runtime.snapshot())
         return state
 
-    app.include_router(a2ui_router(session, snapshot, spatializer, _local_request, runtime, spatializer_write))
+    app.include_router(a2ui_router(session, snapshot, spatializer, _local_request, runtime, spatializer_write,
+                                  host_camera=host_camera))
+
+    def current_controls():
+        state = snapshot()
+        result = controls_state(state)
+        if host_camera is not None:
+            result["host_camera"] = host_camera.projection(state["source"])
+        return result
 
     @app.get("/api/lab/controls")
     def read_controls():
-        return JSONResponse(controls_state(snapshot()), headers={"Cache-Control": "no-store"})
+        return JSONResponse(current_controls(), headers={"Cache-Control": "no-store"})
 
     @app.post("/api/lab/controls")
     def change_controls(body: ControlCommand):
         try:
-            apply_control(session, body, runtime)
+            apply_control(session, body, runtime, host_camera=host_camera)
         except RevisionConflict as exc:
             return JSONResponse({"error": "revision_conflict", "detail": str(exc),
-                                 "state": controls_state(snapshot())}, status_code=409)
-        return controls_state(snapshot())
+                                 "state": current_controls()}, status_code=409)
+        return current_controls()
 
     @app.get("/api/lab/rostro/tuning")
     def read_face_tuning():
@@ -1695,18 +1704,11 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
 
         @app.post("/api/sources/camera")
         def open_camera(body: CameraRequest):
-            if capture and capture.snapshot().get('status') in ('starting','recording','stopping'):
-                raise ValueError('Detené la grabación antes de cambiar la cámara.')
-            if body.device_id is not None:
-                device=app.state.camera_devices.resolve(body.device_id)
-                return runtime.open_camera(device['index'],body.perception,device_path=device['_path'],device_id=device['id'])
-            return runtime.open_camera(body.index, body.perception)
+            return host_camera.start(body.device_id, body.index, body.perception)
 
         @app.post("/api/sources/close")
         def close_source():
-            if capture and capture.snapshot().get('status') in ('starting','recording','stopping'):
-                raise ValueError('Detené la grabación antes de apagar la cámara.')
-            runtime.close_source()
+            host_camera.stop()
             return snapshot()
 
         @app.post('/api/research/r09/source-conversions')

@@ -146,7 +146,12 @@ workstation. Start or reuse the shared body service through its configured
 profile. HarMoCAP lists up to 32 ready videos in the running Lab by name.
 Switching one uses the existing source and transport and opens paused. An
 active host camera hides the picker and prevents switching to video.
-Preparing a new video and camera activation belong to the native body lab.
+An explicit HarMoCAP action can select a named camera, set its orientation,
+and start it on the selected workstation. It can also turn off the active
+camera. The host rejects stale source revisions and changes during recording.
+Opening the table reads availability and starts or reuses the service.
+Camera activation requires a separate action. Preparing new videos and
+fallback by numeric camera index still use the native body lab.
 Spatializer uses
 `?service=audio&projection=spatializer`. Only after observing a selected,
 projection-enabled receiver ready, the framed panel sends its same-origin
@@ -271,6 +276,16 @@ each selection. The fixture restored its former source and closed the
 projections. The receiver has the reversible `receiver.patch` under
 `a2ui-harmocap-sources`. A live camera and the workstation's saved media
 were outside the test.
+
+The next Legion patch enabled the named host camera lifecycle on the same
+route. A Chromium station fixture selected a camera and a ninety-degree
+orientation, and Weaver saw the camera source. A simulated unavailable
+camera produced an in-context error and the operator returned the Lab to
+an idle source. The fixture used the installed app and restricted Home
+transport with an injected device inventory and camera. It made no
+physical camera, microphone or audio requests. Roll back with the
+`receiver.patch` under `a2ui-harmocap-camera`. Real inventory, capture,
+live calibration and physical output require separate receiving evidence.
 
 The Shaper table followed in Holodeck release `2de3b1a412a0`, with Home
 panel `f5fc2795` and Legion agent `0c563744`. A temporary device-free

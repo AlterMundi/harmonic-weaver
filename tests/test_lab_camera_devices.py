@@ -88,7 +88,7 @@ def test_api_resolves_current_device_identity_before_open_and_legacy_index_stays
 
 def test_camera_open_and_close_are_rejected_before_mutation_while_recording(tmp_path,monkeypatch):
     cameras,*_=catalog(tmp_path);runtime,calls=runtime_stub();app=create_app(tmp_path/'state',runtime=runtime);app.state.camera_devices=cameras
-    monkeypatch.setattr('harmonic_weaver.lab.capture.CaptureSession.snapshot',lambda self:{'status':'recording'})
+    monkeypatch.setattr('harmonic_weaver.lab.capture.CaptureSession.recording_active',lambda self:True)
     with TestClient(app,base_url='http://127.0.0.1') as client:
         assert client.post('/api/sources/camera',json={'index':0,'perception':PerceptionSettings(checkpoint='synthetic.pt').model_dump()}).status_code==422
         assert client.post('/api/sources/close',json={}).status_code==422

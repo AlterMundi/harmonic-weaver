@@ -238,8 +238,13 @@ requires its separately selected fixture.
   and `source_revision` before switching the shared source. It reuses tracking
   already in memory and puts the selected video in pause. The same operation
   is available at `POST /api/lab/controls` with `session_id`,
-  `source_revision`, and the ready `job_id`. Camera activation and preparing
-  new videos still use the native operator interface.
+  `source_revision`, and the ready `job_id`. The HarMoCAP surface also lets
+  operators choose a named host camera and orientation, explicitly start it,
+  and turn it off. `startHostCamera` and `stopHostCamera` go through the
+  shared source writer, using the same revision and recording lock as the
+  native camera controls. The direct start takes `device_id` and `rotation`;
+  the direct stop takes only the session and source revision.
+  Preparing new videos and manual device indices remain in the native interface.
 - **Shaper:** master and per-voice gain write the existing Weaver preset.
   Per-voice mute and solo and the Shaper output level use the same preset
   revision checks and share their effects with the ordinary UI.
