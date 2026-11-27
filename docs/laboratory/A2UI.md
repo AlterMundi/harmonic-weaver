@@ -304,7 +304,11 @@ requires its separately selected fixture.
   (`eaad56d9081d01c4a63646e0055b37b7`). Its A2UI surface reads master and
   mix from the engine state dump, with opt-in writes for master, mix, gain,
   azimuth and distance on all thirteen bands and bandwidth on the twelve
-  filtered bands. Protocol tests verified a loopback datagram, stale-value
+  filtered bands. The development surface adds a Solo tab for all thirteen
+  bands. It uses the same confirmed engine stream and per-band stale-value
+  check as the sliders. The native control and A2UI action accept binary
+  values and project the confirmed value to all subscribers. This addition
+  was verified against a loopback OSC fixture and awaits receiving deployment. Protocol tests verified a loopback datagram, stale-value
   refusal and readback projected to another subscriber. In
   Chromium, band 6 moved from 0.249 to 0.248 and the second view read the
   confirmed value from the OSC fixture. The real receiver result is

@@ -529,7 +529,7 @@ def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tm
 
 
 @pytest.mark.parametrize("standalone", [False, True])
-def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path, standalone):
+def test_spatializer_band_writes_require_opt_in_and_osc_readback(tmp_path, standalone):
     import socket
     from concurrent.futures import ThreadPoolExecutor
 
@@ -540,6 +540,7 @@ def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path, sta
     contract = SPATIALIZER_CONTRACT_ID
     address = "/beacon/q/6"
     band_gain = "/beacon/gain/6"
+    band_solo = "/beacon/solo/13"
     domain = "/api/lab/spatializer/controls"
 
     def envelope(*, expected, target):
@@ -567,7 +568,8 @@ def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path, sta
         writes = []
 
         def instrument():
-            values = {"/beacon/master": 0.75, "/beacon/mix": 0.5, address: 0.25, band_gain: 1.25}
+            values = {"/beacon/master": 0.75, "/beacon/mix": 0.5, address: 0.25,
+                      band_gain: 1.25, band_solo: 0.0, "/beacon/solo/12": 0.5}
             seq = 1
             while not finished.is_set():
                 try:
@@ -587,7 +589,7 @@ def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path, sta
                         encode_message("/beacon/state/end", ["stream", seq]),
                     ])
                 else:
-                    assert operation in {address, band_gain}
+                    assert operation in {address, band_gain, band_solo}
                     writes.append((operation, args))
                     values[operation] = args[0]
                     seq += 1
@@ -622,10 +624,32 @@ def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path, sta
                     updates = peer.receive_json()
                     assert [message["updateDataModel"]["path"] for message in updates] == ["/controls/gain6"]
                     assert updates[0]["updateDataModel"]["value"]["observed"] == 1.5
+
+                    surface = client.get("/api/a2ui/spatializer").json()[0]["createSurface"]
+                    assert surface["dataModel"]["controls"]["solo13"]["label"] == "Solo · banda 13"
+                    assert "solo12" not in surface["dataModel"]["controls"]
+                    solo = next(component for component in surface["components"]
+                                if component["id"] == "apply_solo13")
+                    assert solo["component"] == "Button"
+                    action = {"control": "solo13", "stream": state["stream"], "expected": 0, "target": 1}
+                    assert client.post(domain, json={**action, "target": 0.25}).status_code == 422
+                    assert client.post(domain, json=action).json()["controls"]["solo13"] == 1
+                    update = peer.receive_json()[0]["updateDataModel"]
+                    assert update["path"] == "/controls/solo13"
+                    assert update["value"] == {"observed": 1, "target": 0, "label": "Quitar solo · banda 13"}
+                    assert client.post(domain, json=action).status_code == 409
+                    off = envelope(expected=1, target=0)
+                    off["action"]["sourceComponentId"] = "apply_solo13"
+                    off["action"]["context"]["control"] = "solo13"
+                    result = client.post("/api/a2ui/spatializer/actions", json=off)
+                    assert result.status_code == 200
+                    assert result.json()["createSurface"]["dataModel"]["controls"]["solo13"]["observed"] == 0
+                    assert peer.receive_json()[0]["updateDataModel"]["value"]["observed"] == 0
         finally:
             finished.set()
         observed.result()
-        assert writes == [(address, [0.125]), (band_gain, [1.5])]
+        assert writes == [(address, [0.125]), (band_gain, [1.5]),
+                          (band_solo, [1.0]), (band_solo, [0.0])]
 
 
 def test_direct_actor_and_projection_operate_on_the_same_lab(tmp_path):

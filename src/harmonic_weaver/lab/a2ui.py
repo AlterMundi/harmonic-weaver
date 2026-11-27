@@ -870,13 +870,28 @@ def spatializer_surface(state):
     if state["writable"]:
         data["stream"] = state["stream"]
         data["controls"] = {}
-        groups = {"gains": [], "position": [], "filters": []}
+        groups = {"gains": [], "position": [], "filters": [], "solo": []}
         for control, value in values.items():
             _, low, high = SPATIALIZER_CONTROLS[control]
             if not low-1e-6 <= value <= high+1e-6:
                 continue
             kind = control.rstrip("0123456789")
             band = control[len(kind):]
+            if kind == "solo":
+                component_id = f"apply_{control}"
+                groups["solo"].append(component_id)
+                data["controls"][control] = {
+                    "observed": value,
+                    "target": 1 - value,
+                    "label": f"{'Quitar solo' if value else 'Solo'} · banda {band}",
+                }
+                components.extend(button(
+                    component_id, path(f"controls/{control}/label"), "setSpatializerControl",
+                    revision=False, control=control, stream=path("stream"),
+                    expected=path(f"controls/{control}/observed"),
+                    target=path(f"controls/{control}/target"),
+                ))
+                continue
             label, group, divisions = {
                 "master": ("Volumen del espacializador", None, 100),
                 "mix": ("Mezcla espacial", None, 100),
@@ -897,7 +912,8 @@ def spatializer_surface(state):
                         expected=path(f"controls/{control}/observed"), target=path(f"controls/{control}/desired")),
             ])
         tabs = []
-        for group, title in (("gains", "Ganancias"), ("position", "Posición"), ("filters", "Filtros")):
+        for group, title in (("gains", "Ganancias"), ("position", "Posición"),
+                             ("filters", "Filtros"), ("solo", "Solo")):
             if groups[group]:
                 tabs.append({"title": title, "child": group})
                 components.append({"id": group, "component": "Column", "children": groups[group]})

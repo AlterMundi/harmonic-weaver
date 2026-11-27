@@ -15,7 +15,8 @@ SPATIALIZER_CONTROLS = {
     "mix": ("/beacon/mix", 0., 1.),
     **{f"{name}{band}": (f"/beacon/{name}/{band}", lower, upper)
         for name, lower, upper, count in (
-            ("gain", 0., 3., 13), ("az", -180., 180., 13), ("dist", 0., 10., 13), ("q", .01, 2., 12)
+            ("gain", 0., 3., 13), ("az", -180., 180., 13), ("dist", 0., 10., 13),
+            ("q", .01, 2., 12), ("solo", 0., 1., 13)
         ) for band in range(1, count + 1)},
 }
 
@@ -189,6 +190,9 @@ class BeaconStateReader:
         address, lower, upper = SPATIALIZER_CONTROLS[control]
         if not math.isfinite(target) or not lower <= target <= upper:
             raise ValueError("Spatializer control is outside its supported range")
+
+        if control.startswith("solo") and (expected not in (0, 1) or target not in (0, 1)):
+            raise ValueError("El solo de una banda debe estar activo o inactivo.")
 
         with self._lock:
             before = self._refresh()

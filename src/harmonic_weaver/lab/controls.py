@@ -322,6 +322,7 @@ def spatializer_controls(dump, *, writable):
     observed = {
         control: value for control, (address, _, _) in SPATIALIZER_CONTROLS.items()
         if isinstance(value := values.get(address), (float, int)) and math.isfinite(value)
+        and (not control.startswith("solo") or value in (0, 1))
     }
     confirmed = "master" in observed and "mix" in observed
     return {
