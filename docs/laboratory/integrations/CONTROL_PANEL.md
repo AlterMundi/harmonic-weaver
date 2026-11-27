@@ -152,8 +152,11 @@ controller and mounts its surface if the receiver has the candidate A2UI
 controller installed and the projection is selected. The Home adapter and
 receiver deny Guitar action requests. The state subscription exposes no
 serial logs and never opens the board. Start, Stop and Save still belong to
-the device-local controller. A receiver with the previous release keeps its
-ordinary controller link.
+the device-local controller. Its candidate `/a2ui/` page uses the same
+React Basic Catalog renderer as the Lab and sends typed actions only to
+the device-local service. The separate `guitar-local` surface is outside
+the gateway allowlist. A receiver with the previous release keeps its ordinary
+controller link.
 
 Close the event stream when the visitor leaves the station. The gateway
 releases the corresponding SSH process when its HTTP client disconnects.
