@@ -270,8 +270,17 @@ returned the receiving 404 for an unknown preview, the gateway rejected
 an invalid range with 416, and the anonymous HTTPS request returned 401.
 The JACK body receiver later adopted the combined A2UI update. An
 actual 206 through the live media relay and a paired Holodeck visit
-remain to be verified. The numeric camera index fallback still uses the
-native body lab.
+remain to be verified.
+
+Legion adopted the indexed host camera action in patch `da3beb17a86b`.
+The existing launcher took the idle body service from stopped to ready
+with the saved configuration and JACK profile. The authorized gateway
+stream and Holodeck's Three.js worktable rendered the index and action at
+1450×885 and 390×844. The live check opened no camera. In an isolated
+Legion process, Chromium and the Three.js control chose different
+simulated camera indices on the same session, shared the failure state
+and rejected a stale action. The source preimages are retained under
+`body-camera-index.rollback.previous` in the workstation's launcher state.
 
 The staged body update combines the cumulative source patch against
 the installed overlay and the 20-file A2UI UI build. An isolated

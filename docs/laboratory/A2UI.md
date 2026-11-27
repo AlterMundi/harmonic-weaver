@@ -265,8 +265,11 @@ requires its separately selected fixture.
   operators choose a named host camera and orientation, explicitly start it,
   and turn it off. `startHostCamera` and `stopHostCamera` go through the
   shared source writer, using the same revision and recording lock as the
-  native camera controls. The direct start takes `device_id` and `rotation`;
-  the direct stop takes only the session and source revision.
+  native camera controls. The named start takes `device_id` and `rotation`.
+  `startIndexedCamera` takes an integer `index` from 0 to 32 and the same
+  orientation. It uses the workstation's existing perception profile and
+  works on hosts without a named inventory. The stop takes only the session
+  and source revision.
   For a live camera, `selectCameraPerson` and `calibrateCameraPerson`
   also bind the observed `stream_id` and previous person or calibration.
   The Lab requires a recent observation from that stream. Calibrating
@@ -412,7 +415,7 @@ specialized capture and research workflows.
 | Surface | Where it opens | Remaining receiving work |
 | --- | --- | --- |
 | Weaver | Weaver table and Lab web projection | Finish the remaining preset file and operator workflows. Verify a live change across the room and web on the same active session. |
-| HarMoCAP | Weaver table's tracking controls and Lab web projection. Local browser ingestion and paused preview are installed on Legion for workstations with an opted-in inbox. | Verify protected playback with a selected clip. Cover the explicit copy destinations and numeric camera fallback. Qualify optional cameras and recording with the receiving operator. |
+| HarMoCAP | Weaver table's tracking controls and Lab web projection include named and indexed host camera selection. Local browser ingestion and paused preview are installed on Legion for workstations with an opted-in inbox. | Verify protected playback with a selected clip. Cover the explicit copy destinations. Qualify optional cameras and recording with the receiving operator. |
 | Shaper | Shaper table and Lab web projection | Verify that a change in the shared Lab is observed by Shaper and both projections on the receiving workstation. |
 | Rostro | Shared tuning in Weaver's table and web projection. Local A2UI controls run the camera and trial lifecycle in the participant's reader. | Qualify a live visit with camera hardware and a participant. Continue coverage of instrument settings and local forms. |
 | Spatializer | Spatializer table and Lab web projection | Finish remaining operator functions and verify the selected real engine and device configuration. |
