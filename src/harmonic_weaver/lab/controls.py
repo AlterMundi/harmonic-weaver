@@ -345,9 +345,12 @@ class SpatializerNature(Contract):
     sample: list[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = Field(max_length=1)
 
 
-class SpatializerPreset(Contract):
+class SpatializerMixRevision(Contract):
     stream: str = Field(min_length=1, max_length=128)
     mixRevision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class SpatializerPreset(SpatializerMixRevision):
     operation: Literal["apply", "save"]
     selection: list[Annotated[str, Field(pattern=r"^[a-f0-9]{64}/[a-f0-9]{64}$")]] = Field(default_factory=list, max_length=1)
     name: str = Field(default="", max_length=64)

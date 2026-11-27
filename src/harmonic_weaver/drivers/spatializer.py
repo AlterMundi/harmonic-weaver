@@ -32,6 +32,20 @@ SPATIALIZER_CONTROLS = {
 SPATIALIZER_MIX_CONTROLS = {key: bounds for key, bounds in SPATIALIZER_CONTROLS.items() if key != "nature"}
 
 
+# The receiving beacon.scd reset handler restores these mix controls. Nature
+# is an independent layer and is outside this reset.
+SPATIALIZER_DEFAULT_MIX = {
+    "master": .9, "mix": .85,
+    **{f"{name}{band}": value for name, defaults in (
+        ("gain", (1.2, 1, 1, 1, 1, 1.3, 1, 1, 1, 1, 1, 1, 1)),
+        ("az", (180, 135, -90, -45, 45, 0, 0, 0, 0, 0, 0, 0, 0)),
+        ("dist", (2, 2.5, 3, 2.5, 2, 1.5, 2, 2, 2, 2, 2, 2, 2)),
+        ("q", (1, .5, 1/3, .25, .2, 1/6, .5, 1/3, .25, .2, 1/6, 1/7)),
+        ("solo", (0,) * 13),
+    ) for band, value in enumerate(defaults, 1)},
+}
+
+
 def mix_revision(values: dict[str, Any]) -> str:
     # Snapshot sequence advances even for reads in the Beacon OSC contract.
     # Bind a preset operation to the observed mix, independently of queries.
@@ -260,7 +274,13 @@ class BeaconStateReader:
                 raise TimeoutError("Spatializer did not confirm the requested value")
             return after
 
+    def reset_mix(self, stream, revision):
+        return self._confirmed_mix(stream, revision, SPATIALIZER_DEFAULT_MIX, reset=True)
+
     def confirmed_mix(self, stream, revision, targets=None):
+        return self._confirmed_mix(stream, revision, targets)
+
+    def _confirmed_mix(self, stream, revision, targets, *, reset=False):
         """Read (or apply) the mix observed by the requesting projection."""
         with self._lock:
             before = self._refresh()
@@ -273,7 +293,9 @@ class BeaconStateReader:
             addresses = {SPATIALIZER_CONTROLS[key][0]: value for key, value in targets.items()}
             if not addresses.keys() <= before["values"].keys():
                 raise ValueError("El motor no confirma todos los controles de este preset.")
-            self._socket.send(encode_bundle([encode_message(address, [value]) for address, value in addresses.items()]))
+            command = (encode_message("/beacon/reset", []) if reset else
+                       encode_bundle([encode_message(address, [value]) for address, value in addresses.items()]))
+            self._socket.send(command)
             after = self._refresh()
             if after is None or after["stream_id"] != stream:
                 raise TimeoutError("Spatializer did not confirm the mix")

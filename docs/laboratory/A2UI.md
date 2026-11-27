@@ -356,6 +356,21 @@ requires its separately selected fixture.
 - **Guitar:** the separate controller owns board settings and power-on motor
   behavior. No motor actions are registered in the A2UI preview.
 
+The **Presets** tab can restore the engine's initial mix. The typed
+`resetSpatializerMix` action and `POST /api/lab/spatializer/reset` use the
+observed stream and mix fingerprint. The adapter sends the engine's existing
+reset command and waits for all 66 mix values to match the engine defaults.
+The natural sample layer and its level stay active when already selected.
+
+On November 27 the Legion candidate used the installed SuperCollider in an
+isolated network with JACK dummy. The A2UI adapter reported 503 with the
+engine stopped and 200 after the engine started. The typed reset restored
+all 66 values, preserved the active natural layer and rejected a stale mix
+with 409. Five targeted API and contract tests passed. The source patch
+`37be5cb78991` was installed for the next start. The live Spatializer
+ports stayed closed and Weaver retained its running session. Physical input,
+output and listening remain open.
+
 ### Spatializer engine qualification
 
 The installed Spatializer source cut ran on SuperCollider 3.13.0 with

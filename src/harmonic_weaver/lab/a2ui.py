@@ -6,14 +6,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import AwareDatetime, Field
 
 from ..a2ui_transport import event_stream, initial_message, local_request, path, project
-from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS
+from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS, SPATIALIZER_MIX_CONTROLS
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
 from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
     ApplySavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl,
-    SpatializerChange, SpatializerNature, SpatializerPreset, apply_control, controls_state, spatializer_controls,
+    SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
 
@@ -204,11 +204,11 @@ class FaceEnvelope(Contract):
 
 
 class SpatializerAction(Contract):
-    name: Literal["setSpatializerControl", "setSpatializerNature", "setSpatializerPreset"]
+    name: Literal["setSpatializerControl", "setSpatializerNature", "setSpatializerPreset", "resetSpatializerMix"]
     surfaceId: Literal["spatializer"]
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
-    context: SpatializerChange | SpatializerNature | SpatializerPreset
+    context: SpatializerChange | SpatializerNature | SpatializerPreset | SpatializerMixRevision
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -919,6 +919,11 @@ def spatializer_surface(state):
         data["stream"] = state["stream"]
         data["controls"] = {}
         groups = {"gains": [], "position": [], "filters": [], "solo": [], "sample": [], "presets": []}
+        if SPATIALIZER_MIX_CONTROLS.keys() <= values.keys():
+            data["mixRevision"] = state["mixRevision"]
+            groups["presets"].append("reset_spatial_mix")
+            components.extend(button("reset_spatial_mix", "Restaurar mezcla inicial", "resetSpatializerMix",
+                                     revision=False, stream=path("stream"), mixRevision=path("mixRevision")))
         presets = state.get("presets")
         if presets is not None:
             data.update(mixRevision=state["mixRevision"], presetChoice=[], presetName="")
@@ -1062,6 +1067,17 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
             raise HTTPException(503, "Spatializer no confirmó el cambio de muestra.") from exc
         return controls(dump)
 
+    @native.post("/api/lab/spatializer/reset")
+    def reset_spatializer(command: SpatializerMixRevision):
+        if not spatializer_write or spatializer is None:
+            raise HTTPException(403, "Este laboratorio accede a Spatializer en modo lectura.")
+        try:
+            return controls(spatializer.reset_mix(command.stream, command.mixRevision))
+        except BeaconStateChanged as exc:
+            raise HTTPException(409, "Cambió la mezcla. Revisala antes de restaurarla.") from exc
+        except OSError as exc:
+            raise HTTPException(503, "Spatializer no confirmó la mezcla inicial.") from exc
+
     @native.post("/api/lab/spatializer/presets")
     def operate_spatializer_preset(command: SpatializerPreset):
         if not spatializer_write or spatializer is None or presets is None:
@@ -1092,7 +1108,10 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
     def write_spatializer(envelope: SpatializerEnvelope):
         action = envelope.action
         command = action.context
-        if action.name == "setSpatializerNature" and isinstance(command, SpatializerNature):
+        if action.name == "resetSpatializerMix" and type(command) is SpatializerMixRevision:
+            if action.sourceComponentId == "reset_spatial_mix":
+                return initial_message("spatializer", *spatializer_surface(reset_spatializer(command)))
+        elif action.name == "setSpatializerNature" and isinstance(command, SpatializerNature):
             if action.sourceComponentId == ("apply_nature_sample" if command.sample else "stop_nature_sample"):
                 return initial_message("spatializer", *spatializer_surface(write_nature(command)))
         elif action.name == "setSpatializerPreset" and isinstance(command, SpatializerPreset):

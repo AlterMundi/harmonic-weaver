@@ -832,12 +832,13 @@ def test_spatializer_presets_use_the_confirmed_mix_and_existing_disk_library(tmp
     from threading import Event
 
     from harmonic_weaver.contract_codec import decode_bundle, encode_bundle, encode_message
-    from harmonic_weaver.drivers.spatializer import SPATIALIZER_CONTRACT_ID
+    from harmonic_weaver.drivers.spatializer import SPATIALIZER_CONTRACT_ID, SPATIALIZER_DEFAULT_MIX, NATURE_PATH
     from harmonic_weaver.lab.spatializer_app import create_spatializer_app
     from harmonic_weaver.lab.spatializer_presets import MIX_FIELDS, saved_mix
 
     contract = SPATIALIZER_CONTRACT_ID
     values = {address: 0 if key.startswith("solo") else .5 for key, (address, _, _) in MIX_FIELDS.items()}
+    values[NATURE_PATH] = "/fixture/private-layer.wav"
     document = saved_mix({"values": values})
     document["master"] = 1.1
     document["bands"][5]["q"] = None  # Legacy save, preserve the active filter width.
@@ -870,6 +871,10 @@ def test_spatializer_presets_use_the_confirmed_mix_and_existing_disk_library(tmp
                         *(encode_message(field, [value]) for field, value in values.items()),
                         encode_message("/beacon/state/end", ["stream", sequence]),
                     ]), peer)
+                elif message == "/beacon/reset":
+                    assert commands == [("/beacon/reset", [])]
+                    writes.append(commands)
+                    values.update({MIX_FIELDS[key][0]:value for key,value in SPATIALIZER_DEFAULT_MIX.items()})
                 else:
                     writes.append(commands)
                     for address, (value,) in commands:
@@ -904,10 +909,25 @@ def test_spatializer_presets_use_the_confirmed_mix_and_existing_disk_library(tmp
                 assert saved["master"] == pytest.approx(1.1) and saved["bands"][5]["q"] == .5
                 assert client.post(domain + "/presets", json=save).status_code == 409
                 assert preset.read_bytes() == original and "sensor_mappings" not in saved
+                reset = {"stream":"stream","mixRevision":model["mixRevision"]}
+                action = {"version":"1.0","action":{"name":"resetSpatializerMix","surfaceId":"spatializer",
+                    "sourceComponentId":"reset_spatial_mix","timestamp":"2026-11-27T00:00:00Z","context":reset}}
+                assert client.post(projection + "/actions", json={**action, "action":{
+                    **action["action"],"sourceComponentId":"apply_spatial_preset"}}).status_code == 422
+                result = client.post(projection + "/actions", json=action)
+                assert result.status_code == 200
+                reset_model = result.json()["createSurface"]["dataModel"]
+                assert reset_model["master"] == pytest.approx(.9)
+                assert reset_model["controls"]["solo6"]["observed"] == 0
+                assert reset_model["controls"]["q6"]["observed"] == pytest.approx(1/6)
+                assert reset_model["natureLabel"] == "Capa natural activa"
+                assert client.post(domain + "/reset", json=reset).status_code == 409
+                assert values[NATURE_PATH] == "/fixture/private-layer.wav"
         finally:
             done.set()
         observe.result()
-    assert len(writes) == 1
+    assert len(writes) == 2
+    assert writes[-1] == [("/beacon/reset", [])]
     assert "/beacon/q/6" not in dict(writes[0])
 
 
