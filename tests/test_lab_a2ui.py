@@ -864,6 +864,7 @@ def test_spatializer_presets_use_the_confirmed_mix_and_existing_disk_library(tmp
                     engine.sendto(encode_message("/beacon/hello",
                         ["beacon-spatial", "stream", "1.0.0", "test", contract, sequence]), peer)
                 elif message == "/beacon/state":
+                    sequence += 1
                     engine.sendto(encode_bundle([
                         encode_message("/beacon/state/begin", ["stream", sequence, contract]),
                         *(encode_message(field, [value]) for field, value in values.items()),
@@ -885,7 +886,7 @@ def test_spatializer_presets_use_the_confirmed_mix_and_existing_disk_library(tmp
                             base_url="http://127.0.0.1") as client:
                 state = client.get(domain + "/controls").json()
                 selected = state["presets"][0]["value"]
-                command = {"operation":"apply","stream":"stream","sequence":1,"selection":[selected]}
+                command = {"operation":"apply","stream":"stream","mixRevision":state["mixRevision"],"selection":[selected]}
                 assert "private_mapping" not in str(state)
                 preset.write_bytes(original + b" ")
                 assert client.post(domain + "/presets", json=command).status_code == 409
@@ -897,7 +898,7 @@ def test_spatializer_presets_use_the_confirmed_mix_and_existing_disk_library(tmp
                 model = response.json()["createSurface"]["dataModel"]
                 assert model["master"] == pytest.approx(1.1) and model["controls"]["q6"]["observed"] == .5
                 assert client.post(domain + "/presets", json=command).status_code == 409
-                save = {"operation":"save","stream":"stream","sequence":model["presetSequence"],"name":"Copia de ensayo"}
+                save = {"operation":"save","stream":"stream","mixRevision":model["mixRevision"],"name":"Copia de ensayo"}
                 assert client.post(domain + "/presets", json=save).status_code == 200
                 saved = json.loads((tmp_path / "Copia de ensayo.json").read_bytes())
                 assert saved["master"] == pytest.approx(1.1) and saved["bands"][5]["q"] == .5

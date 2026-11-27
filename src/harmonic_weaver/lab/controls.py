@@ -5,7 +5,7 @@ import math
 
 from pydantic import Field
 
-from ..drivers.spatializer import NATURE_PATH, SPATIALIZER_CONTROLS, nature_revision
+from ..drivers.spatializer import NATURE_PATH, SPATIALIZER_CONTROLS, mix_revision, nature_revision
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Identifier, Number, Preset
 from .store import RevisionConflict, SessionStore
 
@@ -347,7 +347,7 @@ class SpatializerNature(Contract):
 
 class SpatializerPreset(Contract):
     stream: str = Field(min_length=1, max_length=128)
-    sequence: int = Field(ge=0)
+    mixRevision: str = Field(pattern=r"^[a-f0-9]{64}$")
     operation: Literal["apply", "save"]
     selection: list[Annotated[str, Field(pattern=r"^[a-f0-9]{64}/[a-f0-9]{64}$")]] = Field(default_factory=list, max_length=1)
     name: str = Field(default="", max_length=64)
@@ -373,7 +373,7 @@ def spatializer_controls(dump, *, writable, samples=None):
         "confirmed": confirmed,
         "writable": confirmed and writable,
         "stream": dump["stream_id"] if confirmed else None,
-        "sequence": dump["state_seq"] if confirmed else None,
+        "mixRevision": mix_revision(values) if confirmed else None,
         "controls": observed if confirmed else {},
         "nature": layer,
     }

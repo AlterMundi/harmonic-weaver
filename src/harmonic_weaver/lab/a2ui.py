@@ -921,8 +921,8 @@ def spatializer_surface(state):
         groups = {"gains": [], "position": [], "filters": [], "solo": [], "sample": [], "presets": []}
         presets = state.get("presets")
         if presets is not None:
-            data.update(presetSequence=state["sequence"], presetChoice=[], presetName="")
-            binding = {"stream": path("stream"), "sequence": path("presetSequence")}
+            data.update(mixRevision=state["mixRevision"], presetChoice=[], presetName="")
+            binding = {"stream": path("stream"), "mixRevision": path("mixRevision")}
             if presets:
                 groups["presets"].extend(["preset_choice", "apply_spatial_preset"])
                 components.extend([
@@ -1071,11 +1071,11 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
                 if not command.selection or command.name:
                     raise ValueError("Elegí el preset que querés aplicar.")
                 targets = presets.load(command.selection[0])
-                dump = spatializer.confirmed_mix(command.stream, command.sequence, targets)
+                dump = spatializer.confirmed_mix(command.stream, command.mixRevision, targets)
             else:
                 if not command.name or command.selection:
                     raise ValueError("Elegí un nombre para la copia.")
-                dump = spatializer.confirmed_mix(command.stream, command.sequence)
+                dump = spatializer.confirmed_mix(command.stream, command.mixRevision)
                 presets.save(command.name, dump)
         except BeaconStateChanged as exc:
             message = ("El preset, la mezcla o su versión cambió. Consultá el estado y volvé a elegir."

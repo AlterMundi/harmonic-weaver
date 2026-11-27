@@ -287,7 +287,9 @@ A2UI action carries an opaque selection and the last observed layer
 identity. The engine owns the loaded sample and confirms the result. The
 standalone adapter also reads the existing `configs` preset library.
 It binds a preset selection to its exact on-disk bytes and the engine
-stream and sequence. Apply sends one validated OSC bundle and requires
+stream and confirmed mix. Snapshot reads advance the engine sequence
+without changing the mix, so that sequence is not used for this check.
+Apply sends one validated OSC bundle and requires
 readback of all requested controls. A historic preset with an invalid
 or missing filter width leaves that band at its current engine width.
 Save writes a new compatible JSON file from the confirmed engine mix.

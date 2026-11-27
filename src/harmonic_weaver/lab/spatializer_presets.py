@@ -8,11 +8,9 @@ import re
 import stat
 from tempfile import NamedTemporaryFile
 
-from ..drivers.spatializer import BeaconStateChanged, SPATIALIZER_CONTROLS
+from ..drivers.spatializer import BeaconStateChanged, SPATIALIZER_MIX_CONTROLS as MIX_FIELDS
 
 
-MIX_FIELDS = {key: (address, low, high) for key, (address, low, high) in SPATIALIZER_CONTROLS.items()
-              if key != "nature"}
 MAX_PRESET_BYTES = 64 * 1024
 
 

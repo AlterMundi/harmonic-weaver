@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 from itertools import islice
+import json
 import math
 import os
 from pathlib import Path
@@ -26,6 +27,16 @@ SPATIALIZER_CONTROLS = {
             ("q", .01, 2., 12), ("solo", 0., 1., 13)
         ) for band in range(1, count + 1)},
 }
+
+
+SPATIALIZER_MIX_CONTROLS = {key: bounds for key, bounds in SPATIALIZER_CONTROLS.items() if key != "nature"}
+
+
+def mix_revision(values: dict[str, Any]) -> str:
+    # Snapshot sequence advances even for reads in the Beacon OSC contract.
+    # Bind a preset operation to the observed mix, independently of queries.
+    mix = [values.get(address) for address, _, _ in SPATIALIZER_MIX_CONTROLS.values()]
+    return sha256(json.dumps(mix, separators=(",", ":")).encode()).hexdigest()
 
 
 def nature_revision(path: str) -> str:
@@ -249,13 +260,13 @@ class BeaconStateReader:
                 raise TimeoutError("Spatializer did not confirm the requested value")
             return after
 
-    def confirmed_mix(self, stream, sequence, targets=None):
+    def confirmed_mix(self, stream, revision, targets=None):
         """Read (or apply) the mix observed by the requesting projection."""
         with self._lock:
             before = self._refresh()
             if before is None:
                 raise TimeoutError("Spatializer is unavailable")
-            if before["stream_id"] != stream or before["state_seq"] != sequence:
+            if before["stream_id"] != stream or mix_revision(before["values"]) != revision:
                 raise BeaconStateChanged
             if targets is None:
                 return before
