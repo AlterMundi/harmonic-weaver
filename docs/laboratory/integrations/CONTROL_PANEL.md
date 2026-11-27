@@ -4,7 +4,17 @@ The selected entry is https://compaii.dmn.homes/harmonic_lab/ in Apps. The alias
 uses the existing Home service route and shared sign-in. It provides real
 per-receiver status, individual start, start-all and ordinary interface links
 only while the corresponding HTTP readiness check succeeds. There are no native
-URI links in this web flow. Loading or polling the panel never starts services.
+URI links in this web flow. The ordinary panel opens in status-only mode.
+Opening a Holodeck workstation passes its existing `?service=body` or
+`?service=audio` selection to the panel. That view offers just that instrument
+and makes at most one automatic start request when the selected receiver is
+online, the instrument is enabled and stopped, and no other start is running.
+It adopts an existing readiness or start observation. Multiple receivers
+require an explicit selection. A start failure is shown in the workstation
+panel with an explicit retry; refreshes never retry the command. This flow
+uses the existing actor access, CSRF token, constrained receiver and launcher.
+A ready link still opens on the instrument's own workstation. It does not
+mount the instrument's A2UI surface in Holodeck.
 
 ## Existing services, one receiving writer
 

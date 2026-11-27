@@ -1,6 +1,33 @@
 'use strict';
 const $=s=>document.getElementById(s);let data=null,chosen='',csrf='',pending=false,editing=false;
 const labels={guitar:'Guitarra',audio:'Spatializer',body:'Weaver · HarMoCAP · Shaper'};
+const requestedService=new URLSearchParams(location.search).get('service');
+const stationService=Object.hasOwn(labels,requestedService)?requestedService:null;
+const inProgress=job=>['queued','starting'].includes(job?.phase);
+let stationOpened=false,refreshing=false;
+if(stationService){
+ $('start-all').hidden=true;
+ $('settings').hidden=true;
+ document.querySelector('main > p').textContent='Prepará '+labels[stationService]+' para usarlo desde esta mesa.';
+}
+function stationFailed(h){
+ const job=h?.job;
+ return job?.services.includes(stationService)&&
+  (job.phase==='failed'||job.results?.[stationService]?.status==='failed');
+}
+function showStationState(h,s){
+ if(!h?.online)return;
+ if(s?.status==='ready'){notice(labels[stationService]+' está listo.');return;}
+ if(!s?.installed){notice('Este instrumento no está instalado en '+h.label+'.');return;}
+ if(!s.enabled){notice('Este instrumento está desactivado en '+h.label+'.');return;}
+ if(inProgress(h.job)){
+  notice(h.job.services.includes(stationService)?'Preparando '+labels[stationService]+'…':'El equipo está preparando otro instrumento.');return;
+ }
+ if(stationFailed(h)){
+  notice('No se pudo preparar '+labels[stationService]+'. Podés volver a intentar.');
+ }
+}
+
 function selected(){return data?.hosts.find(x=>x.id===chosen);}
 function notice(s){$('notice').textContent=s;}
 function render(){
@@ -8,14 +35,15 @@ function render(){
  if(!h)return;
  if(!h.online)notice('No podemos conectar con '+h.label+'. Verificá que esté encendido y conectado.');
  for(const s of h.services){
+  if(stationService&&s.id!==stationService)continue;
   const card=document.createElement('article');card.className='card';
   const title=document.createElement('h2');title.textContent=s.label;card.append(title);
   const state=document.createElement('div');state.className='status'+(s.status==='ready'?' ready':'');
   const starting=h.job&&['queued','starting'].includes(h.job.phase)&&h.job.services.includes(s.id);
   state.textContent=s.status==='ready'?'En marcha':starting?'Iniciando…':!s.installed?'Sin instalar':!s.enabled?'No seleccionado':'Detenido';card.append(state);
   const info=document.createElement('p');info.textContent=({guitar:'Control del mecanismo y ajustes guardados.',audio:'Entrada de guitarra, bandas y espacio sonoro.',body:'Captura corporal, ruteos y síntesis. La cámara se activa desde su interfaz.'})[s.id];card.append(info);
-  const result=h.job?.results?.[s.id];if(result?.status==='failed'){const error=document.createElement('p');error.textContent=result.message;card.append(error);}
-  const controls=document.createElement('div');controls.className='controls';const start=document.createElement('button');start.textContent='Iniciar';start.disabled=pending||starting||s.status==='ready'||!s.enabled||!s.installed;start.onclick=()=>begin(s.id);controls.append(start);
+  const result=h.job?.results?.[s.id];if(!stationService&&result?.status==='failed'){const error=document.createElement('p');error.textContent=result.message;card.append(error);}
+  const controls=document.createElement('div');controls.className='controls';const start=document.createElement('button');start.textContent=stationService&&stationFailed(h)?'Reintentar':'Iniciar';start.disabled=pending||(stationService&&inProgress(h.job))||starting||s.status==='ready'||!s.enabled||!s.installed;start.onclick=()=>begin(s.id);controls.append(start);
   const open=document.createElement('a');open.textContent='Abrir interfaz';open.target='_blank';open.rel='noopener';
   if(s.status==='ready'&&s.url)open.href=s.url;else{open.className='disabled';open.setAttribute('aria-disabled','true');}controls.append(open);card.append(controls);$('services').append(card);
  }
@@ -24,10 +52,38 @@ function render(){
   const e=h.profile.environment||{};$('backend').value=e.HARMONIC_LAB_AUDIO_BACKEND||'auto';$('device').value=e.HARMONIC_SHAPER_DEVICE||'';$('input-device').value=e.BEACON_INPUT_DEVICE||e.BEACON_INPUT_PORT||'';$('output-device').value=e.BEACON_OUTPUT_DEVICE||[e.BEACON_OUTPUT_LEFT,e.BEACON_OUTPUT_RIGHT].filter(Boolean).join(' | ');
  }
 }
-async function refresh(){try{const r=await fetch('api/status');if(!r.ok)throw Error('No se pudo consultar el laboratorio.');data=await r.json();csrf=data.csrf;const old=chosen;chosen=data.hosts.some(h=>h.id===chosen)?chosen:data.hosts[0]?.id||'';$('host').replaceChildren(...data.hosts.map(h=>new Option(h.label,h.id)));$('host').value=chosen;if(!old&&chosen)notice('');render();}catch(e){notice(e.message);$('start-all').disabled=true;}}
+async function refresh(){
+ if(refreshing)return;
+ refreshing=true;
+ let autoStart=false;
+ try{
+  const r=await fetch('api/status');
+  if(!r.ok)throw Error('No se pudo consultar el laboratorio.');
+  data=await r.json();csrf=data.csrf;
+  const old=chosen;
+  const requireSelection=stationService&&data.hosts.length>1;
+  chosen=data.hosts.some(h=>h.id===chosen)?chosen:requireSelection?'':data.hosts[0]?.id||'';
+  const hosts=data.hosts.map(h=>new Option(h.label,h.id));
+  if(requireSelection)hosts.unshift(new Option('Elegí un equipo',''));
+  $('host').replaceChildren(...hosts);$('host').value=chosen;
+  if(!old&&chosen)notice('');
+  render();
+  if(stationService){
+   const h=selected(),s=h?.services.find(entry=>entry.id===stationService);
+   if(!h)notice(data.hosts.length?'Elegí el equipo donde querés usar este instrumento.':'Esta mesa todavía no tiene un equipo configurado.');
+   showStationState(h,s);
+   if(!stationOpened&&h){
+    stationOpened=true;
+    autoStart=Boolean(h.online&&s?.enabled&&s.installed&&s.status==='stopped'&&!inProgress(h.job));
+   }
+  }
+ }catch(e){notice(e.message);$('start-all').disabled=true;}
+ finally{refreshing=false;}
+ if(autoStart)void begin(stationService);
+}
 async function post(url,body){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Lab-CSRF':csrf},body:JSON.stringify(body)});const result=await r.json();if(!r.ok)throw Error(result.error);return result;}
-async function begin(service){pending=true;render();notice('Solicitando inicio…');try{await post('api/start',{host:chosen,service,id:crypto.randomUUID()});notice('Inicio solicitado. El estado se actualizará cuando cada interfaz esté lista.');await refresh();}catch(e){notice(e.message+' No se repitió la acción.');}finally{pending=false;render();}}
-$('start-all').onclick=()=>begin('all');$('refresh').onclick=refresh;$('host').onchange=()=>{chosen=$('host').value;editing=false;notice('');render();};$('profile').oninput=()=>{editing=true;};
+async function begin(service){pending=true;render();notice('Solicitando inicio…');try{await post('api/start',{host:chosen,service,id:crypto.randomUUID()});notice(stationService?'Preparando '+labels[stationService]+'…':'Inicio solicitado. El estado se actualizará cuando cada interfaz esté lista.');await refresh();}catch(e){notice(stationService?'No se pudo confirmar el inicio. Consultá el estado antes de volver a intentar.':e.message+' No se repitió la acción.');}finally{pending=false;render();}}
+$('start-all').onclick=()=>begin('all');$('refresh').onclick=refresh;$('host').onchange=()=>{chosen=$('host').value;editing=false;notice('');render();if(stationService)void refresh();};$('profile').oninput=()=>{editing=true;};
 $('profile').onsubmit=async e=>{e.preventDefault();const h=selected();if(!h)return;const profile=structuredClone(h.profile),env=profile.environment||{};profile.services=Object.fromEntries([...document.querySelectorAll('[data-service]')].map(x=>[x.dataset.service,x.checked]));env.HARMONIC_LAB_AUDIO_BACKEND=$('backend').value;env.HARMONIC_SHAPER_DEVICE=$('device').value;
  const input=$('input-device').value,output=$('output-device').value;
  if(h.profile.environment?.BEACON_INPUT_DEVICE!==undefined){env.BEACON_INPUT_DEVICE=input;env.BEACON_OUTPUT_DEVICE=output;}

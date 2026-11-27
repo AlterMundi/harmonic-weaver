@@ -273,3 +273,36 @@ The pinned Legion source had a stale generated PerceptionSettings schema.
 This branch regenerates the existing camera-rotation field in that artifact
 using the maintained exporter. The camera setting and its runtime validation
 come from the baseline definition.
+
+## Full Lab migration
+
+The development branch established shared Weaver and Spatializer flows and the
+Rostro tuning contract. It did not replace the instruments' operational views.
+Keep the current operator surfaces available during receiving qualification.
+
+| Surface | Current shared contract | Remaining receiving work |
+| --- | --- | --- |
+| Weaver, HarMoCAP and Shaper | Lab session and revision; Weaver's voice and selected video controls; existing Shaper routing | Carry the remaining operator controls and device selection through the same domain operations; mount in Holodeck |
+| Rostro | Shared tuning with per-trial frequency pinning | Bring the full reader and its explicit local camera and trial lifecycle into the A2UI surface |
+| Spatializer | Engine stream and confirmed typed OSC-backed controls | Cover the remaining operator functions against the authoritative engine and mount in Holodeck |
+| H.B. Guitar | Existing controller state and explicit start, stop and save operations | Add the shared A2UI surface and bind its controls to the instrument asset |
+| Lab service control | Authenticated per-workstation panel and restricted launcher | Qualify station open, stopped-to-ready, reuse and failure on an authorized receiver; mount the instrument once ready |
+
+A Holodeck station uses the selected receiver's existing
+[service control](integrations/CONTROL_PANEL.md). Opening the station may
+prepare its service. Device use still follows the instrument's particular
+controls and permissions. Model loading, status reads and rendering must
+have no effect on an instrument.
+
+For H.B. Guitar, resolve the asset from the project's maintained review
+selection before each integration release. The recorded active design is
+`cross06-cover` and `cross06-door-open`, with neck support 10 and actuator
+wheel 01. The integrated and source-bound review selections live in the
+Guitar project's `design/RESUME.md` and `design/clean-review-selection.json`.
+Pin and verify the selected asset for a receiving build. Do not use the older
+Holodeck exhibit as the source selection. Control placement should associate
+power, direction and rotary timing with the mechanism, stored startup settings
+with the controller, and explicit Stop with a control that stays reachable in
+every model view. Model inspection remains local view state. Positions and
+indicators derived from a command must be distinguished from observed physical
+motion. The controller owns confirmed settings and hardware effects.
