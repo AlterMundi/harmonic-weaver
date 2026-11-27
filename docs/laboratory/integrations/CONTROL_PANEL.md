@@ -480,6 +480,24 @@ unrelated or user-owned process.
 
 ## Audio and optional instruments
 
+The body-only launcher requires the existing Weaver, Shaper and
+HarMoCAP dependencies. It uses Weaver's own bounded log writer and
+does not require the Spatializer checkout. **Sin audio** starts the
+owned Shaper in its silent mode and preserves the configured output
+device for future starts. The body session handles terminal hangup
+through the same owned-process cleanup as an explicit close.
+
+An isolated Linux receiving trial began with the service stopped and
+without any installed guitar or Spatializer. Opening HarMoCAP in native
+Three.js sent one body start to the fixed agent. The actual launcher
+built and started Weaver and its owned Shaper, reported audio disabled,
+and streamed HarMoCAP with the camera off and no source selected. The
+protected web Weaver view reused the session without another start.
+A terminal hangup stopped the owned processes, leaving neither port
+listening. The trial used the selected YOLO26n checkpoint
+(`eb3bb826`), with no inference or capture. Installation and verification
+on Legion remain pending.
+
 The receiving profile remains `~/.config/harmonic-lab/launch.json`. The panel
 edits selected instruments and the existing native/JACK/auto output configuration
 for **future starts**, without restarting or retuning an active performance.

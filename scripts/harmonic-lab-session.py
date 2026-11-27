@@ -14,7 +14,8 @@ import time
 from urllib.request import build_opener, ProxyHandler
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT/'src'),str(ROOT)]
+sys.path[:0]=[str(ROOT/'scripts'),str(ROOT/'src'),str(ROOT)]
+from bounded_log import copy_tail
 from rehearsal.support import beacon_snapshot
 from harmonic_weaver.contract_codec import contract_id_from_manifest
 
@@ -36,10 +37,6 @@ class Stack:
         except Exception:
             self.lock.close()
             raise
-        # Reuse the Spatializer's bounded latest-tail logger for all owned children.
-        sys.path.insert(0,str(args.spatializer_dir))
-        from bounded_log import copy_tail
-        self.copy_tail=copy_tail
         self.started=time.monotonic()
 
     def record(self,phase,**extra):
@@ -52,7 +49,7 @@ class Stack:
         child=subprocess.Popen(command,cwd=cwd,env=env,start_new_session=True,
                                stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
         self.children[name]=child
-        threading.Thread(target=self.copy_tail,args=(child.stdout,self.state/(name+'.log')),daemon=True).start()
+        threading.Thread(target=copy_tail,args=(child.stdout,self.state/(name+'.log')),daemon=True).start()
         self.record('starting')
 
     def wait_ready(self,name,probe,seconds):
@@ -174,12 +171,14 @@ def main():
     parser.add_argument('--hours',type=float,default=8)
     args=parser.parse_args()
     if not 0<args.hours<=8:parser.error('--hours must be greater than0 and at most8')
-    for p in (args.spatializer_dir/'start-beacon.sh',args.spatializer_dir/'bounded_log.py',args.spatializer_dir/'beacon_routes.py'):
-        if not p.is_file():parser.error('Update the existing Spatializer checkout first: missing '+p.name)
+    if not args.body_only:
+        for name in ('start-beacon.sh','beacon_routes.py'):
+            if not (args.spatializer_dir/name).is_file():
+                parser.error('Update the existing Spatializer checkout first: missing '+name)
     if args.body_only:args.state_dir=args.state_dir/'body'
     if args.spatializer_projection_only:args.state_dir=args.state_dir/'spatializer-projection'
     stack=Stack(args)
-    for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,lambda *_:stack.stop.set())
+    for sig in (signal.SIGHUP,signal.SIGINT,signal.SIGTERM):signal.signal(sig,lambda *_:stack.stop.set())
     failure=None
     try:
         stack.run()

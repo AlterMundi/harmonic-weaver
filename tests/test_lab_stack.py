@@ -35,6 +35,21 @@ class StackTests(unittest.TestCase):
         result=subprocess.run([str(command),'--guitar-lab','--help'],capture_output=True,text=True,timeout=5,check=True)
         self.assertIn('--with-weaver',result.stdout)
 
+    def test_body_entry_accepts_an_uninstalled_spatializer(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            common=['stack','--state-dir',str(root/'state'),'--spatializer-dir',str(root/'missing')]
+            with patch('sys.argv',common+['--body-only']),patch.object(module,'Stack') as stack, \
+                    patch.object(module.signal,'signal'):
+                module.main()
+                stack.return_value.run.assert_called_once_with()
+                self.assertEqual(stack.call_args.args[0].state_dir,root/'state/body')
+            with patch('sys.argv',common),patch.object(module,'Stack') as stack:
+                with self.assertRaises(SystemExit) as error:
+                    module.main()
+                self.assertEqual(error.exception.code,2)
+                stack.assert_not_called()
+
     def test_coreaudio_readiness_does_not_claim_a_jack_graph(self):
         import json
         from engine_fixtures import instrument_manifest
