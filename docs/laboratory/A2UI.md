@@ -359,7 +359,7 @@ Keep the current operator surfaces available during receiving qualification.
 | Weaver, HarMoCAP and Shaper | Lab session and revision; mix, ready-video selection and calibration, and existing Shaper routing through protected Holodeck surfaces | Carry the remaining operator controls, new-video preparation, and explicit host device selection through the same domain operations |
 | Rostro | Shared tuning with per-trial frequency pinning | Bring the full reader and its explicit local camera and trial lifecycle into the A2UI surface |
 | Spatializer | Engine stream and confirmed typed OSC-backed controls | Cover the remaining operator functions against the authoritative engine and mount in Holodeck |
-| H.B. Guitar | The shared A2UI status tabs select parts of the source-bound instrument asset. The local A2UI surface owns typed start, stop and save through the existing controller. | Qualify the paired-human room visit and the local actions on the actual board. |
+| H.B. Guitar | The shared A2UI status tabs select parts of the source-bound instrument asset. The local A2UI surface uses the existing controller for typed start, angular replacement, pause, stop and save. Legion serves both surfaces with the same selected model. For an idle stop, the controller checks the current revision and chooses its own observed actuator. | Qualify the paired-human room visit and the local actions on the actual board. |
 | Lab service control | Authenticated per-workstation panel and restricted launcher | Qualify station open, stopped-to-ready, reuse and failure on an authorized receiver; mount the instrument once ready |
 
 A Holodeck station uses the selected receiver's existing
