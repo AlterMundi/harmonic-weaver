@@ -248,6 +248,35 @@ worktable observed mix and transform changes in both directions through
 the Lab. The receiving release needs the matched Lab web bundle, gateway,
 agent and Holodeck client. These checks used no physical devices.
 
+## Spatializer audio connections
+
+The private operator profile includes the JACK microphone port and the
+Zoom R24, internal audio or combined default output targets. Explicit
+left and right output ports still take precedence. Changes apply on the
+next component start. A new tmux session receives the selected launch
+environment explicitly, including the desktop audio runtime path. Profile
+editing does not start or reconnect an instrument.
+
+The Linux Spatializer projection asks its own routing helper to observe
+the selected JACK links. The table displays the selected input, stereo
+outputs and optional microphone separately from OSC engine readiness.
+It distinguishes an incomplete stereo path and a microphone that also
+feeds a SuperCollider input from a direct path to the output. This is
+observed connectivity. It does not establish signal level, sound quality
+or microphone inclusion in an engine recording. No raw port identifiers
+or graph data are sent in the instrument surface.
+
+An isolated OSC receiver and disposable JACK graph verified both the
+native Three.js table and web view. Both reported a microphone graph
+change from the direct path to an additional filtered path. The protected
+operator action saved both profile selections and rejected a stale
+revision without requesting startup. An isolated tmux server with
+different prior microphone settings passed the exact new profile to
+a disposable loopback service, reached ready, and reused it on reopen.
+Legion SSH reported no network route. Deployment requires the matched
+Lab, fixed receiver, gateway and Spatializer helper `bea8bfb`.
+Physical audio verification remains pending.
+
 ## HarMoCAP capture and export profiles
 
 The qualified HarMoCAP source projects the existing capture-profile library

@@ -52,3 +52,25 @@ class LocalDesktopTests(unittest.TestCase):
             self.assertEqual(module.os.environ['HARMONIC_SHAPER_DEVICE'],'Headphones')
             p.write_text(json.dumps({'environment':{'PATH':'unsupported'}}))
             with self.assertRaises(ValueError):module.configuration(root)
+
+    def test_audio_profile_is_inherited_by_a_new_tmux_session(self):
+        import shlex
+        from types import SimpleNamespace
+
+        environment = {"BEACON_VOICE_INPUT_PORT": "R24 Analog:channel 2", "BEACON_OUTPUT_TARGET": "both",
+                       "XDG_RUNTIME_DIR": "/run/user/1000", "UNRELATED_TOKEN": "fixture"}
+        with tempfile.TemporaryDirectory() as td, patch.object(module.Path, "home", return_value=Path(td)), \
+                patch.dict(module.os.environ, environment, clear=True), patch.object(module.socket, "socket") as socket, \
+                patch.object(module.subprocess, "run", side_effect=[SimpleNamespace(returncode=1), None]) as run:
+            entry = Path(td) / "Projects/harmonic-weaver/scripts/start-live-stack.sh"
+            entry.parent.mkdir(parents=True)
+            entry.touch()
+            socket.return_value.__enter__.return_value.connect_ex.return_value = 111
+            from unittest.mock import Mock
+            ready = Mock(side_effect=[False, True])
+            self.assertEqual(module.ensure_lab_session(5051, "lab-projection", ["--spatializer-projection-only"], 2, ready),
+                             "started")
+            argv = shlex.split(run.call_args.args[0][-1])
+            self.assertEqual(argv, ["env", "BEACON_OUTPUT_TARGET=both",
+                                    "BEACON_VOICE_INPUT_PORT=R24 Analog:channel 2", "XDG_RUNTIME_DIR=/run/user/1000",
+                                    str(entry), "--guitar-lab", "--spatializer-projection-only"])

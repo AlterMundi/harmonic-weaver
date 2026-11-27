@@ -7,13 +7,14 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from ..drivers.spatializer import BeaconStateReader, NatureSamples
+from ..drivers.spatializer import BeaconStateReader, NatureSamples, SpatializerRoutingReader
 from .a2ui import local_request, spatializer_router
 from .controls import spatializer_controls
 from .spatializer_presets import SpatializerPresets
 
 
-def create_spatializer_app(osc_port: int, *, writable: bool = False, sample_root: Path | None = None, preset_dir: Path | None = None) -> FastAPI:
+def create_spatializer_app(osc_port: int, *, writable: bool = False, sample_root: Path | None = None,
+                           preset_dir: Path | None = None, routing: SpatializerRoutingReader | None = None) -> FastAPI:
     reader = BeaconStateReader(osc_port)
 
     @asynccontextmanager
@@ -43,7 +44,7 @@ def create_spatializer_app(osc_port: int, *, writable: bool = False, sample_root
 
     samples = NatureSamples(sample_root) if sample_root is not None else None
     presets = SpatializerPresets(preset_dir) if preset_dir is not None else None
-    app.include_router(spatializer_router(reader, local_request, writable, nature_samples=samples, presets=presets))
+    app.include_router(spatializer_router(reader, local_request, writable, nature_samples=samples, presets=presets, routing=routing))
     return app
 
 
@@ -56,8 +57,12 @@ def main():
     parser.add_argument("--write", action="store_true", help="Enable confirmed Spatializer controls")
     parser.add_argument("--samples", type=Path, help="Use the Spatializer workstation sample library")
     parser.add_argument("--presets", type=Path, help="Use the Spatializer workstation preset library")
+    parser.add_argument("--jack-routes", type=Path, help="Read audio links through the Spatializer JACK route owner")
     args = parser.parse_args()
-    uvicorn.run(create_spatializer_app(args.osc_port, writable=args.write, sample_root=args.samples, preset_dir=args.presets),
+    routing = (SpatializerRoutingReader(args.jack_routes, os.environ.get("BEACON_OUTPUT_TARGET", "r24"))
+               if args.jack_routes else None)
+    uvicorn.run(create_spatializer_app(args.osc_port, writable=args.write, sample_root=args.samples,
+                                     preset_dir=args.presets, routing=routing),
                 host="127.0.0.1", port=args.port, log_level="warning")
 
 

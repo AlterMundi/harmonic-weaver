@@ -89,8 +89,11 @@ class Stack:
                 raise RuntimeError('Falta el entorno de la proyección de Spatializer')
             env = dict(os.environ, PYTHONPATH=str(ROOT/'src'), PYTHONDONTWRITEBYTECODE='1')
             samples = self.args.spatializer_dir / 'assets' / 'nature-samples'
-            self.start('projection', [str(python), '-m', 'harmonic_weaver.lab.spatializer_app', '--write',
-                                      '--samples', str(samples), '--presets', str(self.args.spatializer_dir / 'configs')], ROOT, env)
+            command = [str(python), '-m', 'harmonic_weaver.lab.spatializer_app', '--write',
+                       '--samples', str(samples), '--presets', str(self.args.spatializer_dir / 'configs')]
+            if platform.system() == 'Linux':
+                command.extend(['--jack-routes', str(self.args.spatializer_dir / 'beacon_routes.py')])
+            self.start('projection', command, ROOT, env)
             self.wait_ready('projection', lambda: alive('http://127.0.0.1:5051/health'), 12)
             self.record('ready')
             self.wait_for_end()
@@ -108,7 +111,7 @@ class Stack:
                 self.wait_ready('guitar',lambda:alive(controller),10)
             if alive('http://127.0.0.1:5050/'):
                 self.borrowed.append('spatializer')
-                if not self.audio_ready():raise RuntimeError('Existing Spatializer does not match the requested R24 live path; preserved')
+                if not self.audio_ready():raise RuntimeError('Existing Spatializer does not match the selected live audio connections')
             else:
                 self.start('spatializer',[str(self.args.spatializer_dir/'start-beacon.sh'),'--live','--no-https'],self.args.spatializer_dir,env)
                 self.wait_ready('spatializer',self.audio_ready,40)
@@ -130,7 +133,7 @@ class Stack:
         self.record('ready',audio=self.audio_snapshot,
                     entry={'spatializer':None if body_only else 'http://localhost:5050','guitar':None if body_only or self.args.no_guitar_controller else 'http://localhost:18879',
                            'weaver':'http://localhost:8765' if self.args.with_weaver or body_only else None})
-        if not body_only:print('Harmonic Lab iniciado con CoreAudio seleccionado; verificar audio y escucha en esta Mac.' if platform.system()=='Darwin' else 'Harmonic Lab listo: guitarra R24 canal1 → Spatializer → salida R24.',flush=True)
+        if not body_only:print('Harmonic Lab iniciado con CoreAudio seleccionado; verificar audio y escucha en esta Mac.' if platform.system()=='Darwin' else 'Harmonic Lab listo. Spatializer usa las conexiones de audio elegidas.',flush=True)
         if not body_only:print('Spatializer: http://localhost:5050'+('' if self.args.no_guitar_controller else ' · Guitarra: http://localhost:18879'),flush=True)
         if self.args.with_weaver or body_only:print('Weaver/HarMoCAP: http://localhost:8765 · elegir fuente no activa la cámara automáticamente.',flush=True)
         print('Ctrl+C cierra sólo los componentes iniciados aquí; los que ya estaban abiertos se conservan.',flush=True)

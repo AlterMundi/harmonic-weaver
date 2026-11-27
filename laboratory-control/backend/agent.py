@@ -364,6 +364,8 @@ def dispatch(request):
         allowed={'HARMONIC_LAB_AUDIO_BACKEND','HARMONIC_SHAPER_DEVICE','HARMONIC_LAB_TRACKING_DEVICE','BEACON_OUTPUT_TARGET','BEACON_INPUT_DEVICE','BEACON_OUTPUT_DEVICE','BEACON_INPUT_PORT','BEACON_VOICE_INPUT_PORT','BEACON_OUTPUT_LEFT','BEACON_OUTPUT_RIGHT'}
         if not isinstance(environment,dict) or set(environment)-allowed or any(not isinstance(v,str) or len(v)>512 or any(c in v for c in ('\0','\n','\r')) for v in environment.values()):raise ValueError('Audio inválido')
         if environment.get('HARMONIC_LAB_AUDIO_BACKEND','auto') not in ('auto','native','jack','disabled'):raise ValueError('Backend inválido')
+        if environment.get('BEACON_OUTPUT_TARGET','r24') not in ('r24','internal','both'):
+            raise ValueError('La selección de salidas de Spatializer no es válida.')
         if environment.get('HARMONIC_LAB_AUDIO_BACKEND')=='disabled' and not getattr(launcher(),'BODY_WITHOUT_AUDIO',False):
             raise ValueError('Este equipo todavía no puede iniciar Weaver sin audio.')
         path=HOME/'.config/harmonic-lab/launch.json';path.parent.mkdir(parents=True,exist_ok=True)

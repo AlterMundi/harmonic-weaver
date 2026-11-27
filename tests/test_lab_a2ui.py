@@ -1529,3 +1529,35 @@ def test_voice_route_replacement_and_removal_preserve_macro_identity_and_history
         result = {route.id: route for route in store.configuration()[0].routes}
         assert result[third].terms[0].weight == .25
         assert result[first].terms[0].weight == 1
+
+
+def test_spatializer_observes_routing_separately_from_engine_and_hides_port_ids(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from harmonic_weaver.drivers import spatializer
+    from harmonic_weaver.lab.spatializer_app import create_spatializer_app
+
+    status = {"status": "observed", "input": "disconnected", "output": "partial",
+              "microphone": "also_engine_input", "private_port": "test-secret-port"}
+    calls = []
+
+    def observe(command, **kwargs):
+        calls.append(command)
+        assert kwargs["timeout"] == 3.5
+        return SimpleNamespace(stdout=json.dumps(status))
+
+    monkeypatch.setattr(spatializer.subprocess, "run", observe)
+    monkeypatch.setattr(spatializer.BeaconStateReader, "read", lambda _: None)
+    reader = spatializer.SpatializerRoutingReader(tmp_path / "route_owner.py", "r24")
+    with TestClient(create_spatializer_app(12345, routing=reader), base_url="http://127.0.0.1") as client:
+        assert client.get("/health").status_code == 503
+        assert calls == []
+        doc = client.get("/api/a2ui/spatializer").json()[0]["createSurface"]["dataModel"]
+        assert doc["status"] == "Motor sin confirmar"
+        assert doc["routing"] == {"input": "Entrada elegida · Sin conexión",
+                                  "output": "Salidas elegidas · Conexión parcial",
+                                  "microphone": "Micrófono · También entra al motor de filtros"}
+        physical = client.get("/api/lab/spatializer/controls").json()["routing"]
+        assert physical == {key: value for key, value in status.items() if key != "private_port"}
+        assert len(calls) == 1
+        assert calls[0][-3:] == ["--output", "r24", "--routing-status"]

@@ -1841,6 +1841,30 @@ def spatializer_surface(state):
             {"id": "master_label", "component": "Text", "text": path("masterLabel")},
             {"id": "mix_label", "component": "Text", "text": path("mixLabel")},
         ])
+    routing = state.get("routing")
+    if routing is not None:
+        connection = {"connected": "Conectada", "partial": "Conexión parcial", "disconnected": "Sin conexión"}
+        microphone = {**connection, "connected": "Directo a la salida, sin filtros",
+                      "not_selected": "Sin seleccionar", "also_engine_input": "También entra al motor de filtros"}
+        status = {
+            "checking": "Consultando conexiones de audio…",
+            "profile": "Revisá la selección de entrada, salidas y micrófono.",
+            "unavailable": "No se pudieron consultar las conexiones de audio.",
+        }
+        if routing["status"] == "observed":
+            labels = {
+                "input": f"Entrada elegida · {connection[routing['input']]}",
+                "output": f"Salidas elegidas · {connection[routing['output']]}",
+                "microphone": f"Micrófono · {microphone[routing['microphone']]}",
+            }
+        else:
+            labels = {"status": status[routing["status"]]}
+        data["routing"] = labels
+        audio_children = [f"audio_routing_{key}" for key in labels]
+        components.extend({"id": f"audio_routing_{key}", "component": "Text", "text": path(f"routing/{key}")}
+                          for key in labels)
+        components.append({"id": "audio_routing", "component": "Column", "children": audio_children})
+        children.append("audio_routing")
     nature = state["nature"]
     if nature is not None:
         data["natureLabel"] = "Capa natural activa" if nature["active"] else "Capa natural detenida"
@@ -1944,19 +1968,22 @@ def spatializer_surface(state):
     return data, components
 
 
-def spatializer_router(spatializer: BeaconStateReader | None, local_request, spatializer_write=False, *, nature_samples=None, presets=None):
+def spatializer_router(spatializer: BeaconStateReader | None, local_request, spatializer_write=False, *,
+                       nature_samples=None, presets=None, routing=None):
     endpoints = APIRouter()
     native = APIRouter()
 
-    def controls(dump):
+    def controls(dump, *, refresh_routing=False):
         projected = spatializer_controls(dump, writable=spatializer_write,
                                          samples=nature_samples.entries() if nature_samples is not None else None)
         if projected["writable"] and presets is not None:
             projected["presets"] = presets.choices()
+        if routing is not None:
+            projected["routing"] = routing.read() if refresh_routing else routing.current()
         return projected
 
     def spatializer_state():
-        return controls(spatializer.read() if spatializer else None)
+        return controls(spatializer.read() if spatializer else None, refresh_routing=True)
 
     def change_spatializer(command: SpatializerChange):
         if not spatializer_write or spatializer is None:

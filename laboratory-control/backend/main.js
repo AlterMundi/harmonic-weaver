@@ -344,10 +344,15 @@ const operatorAudio={
  HARMONIC_SHAPER_DEVICE:'Dispositivo de salida',
  BEACON_INPUT_DEVICE:'Spatializer · entrada CoreAudio',
  BEACON_OUTPUT_DEVICE:'Spatializer · salida CoreAudio',
+ BEACON_OUTPUT_TARGET:'Spatializer · salidas predefinidas',
  BEACON_INPUT_PORT:'Spatializer · entrada JACK',
+ BEACON_VOICE_INPUT_PORT:'Spatializer · micrófono directo (JACK)',
  BEACON_OUTPUT_LEFT:'Spatializer · salida izquierda JACK',
  BEACON_OUTPUT_RIGHT:'Spatializer · salida derecha JACK',
 };
+const spatializerOutputs=[
+ {label:'Zoom R24',value:'r24'},{label:'Audio interno',value:'internal'},{label:'R24 y audio interno',value:'both'},
+];
 const operatorBackends=[
  {label:'Automática',value:'auto'},{label:'Nativa',value:'native'},
  {label:'JACK / PipeWire',value:'jack'},{label:'Sin audio',value:'disabled'},
@@ -373,6 +378,7 @@ function operatorDocument(h,state){
  const environment=profile.environment??{};
  const audio=Object.fromEntries(Object.keys(operatorAudio).map(key=>[key,environment[key]??'']));
  audio.HARMONIC_LAB_AUDIO_BACKEND=[audio.HARMONIC_LAB_AUDIO_BACKEND||'auto'];
+ audio.BEACON_OUTPUT_TARGET=[audio.BEACON_OUTPUT_TARGET||'r24'];
  const model={host:h.id,profileVersion:hash(profile),enabled:confirmed,audio};
  const controls=[],status=[],settings=[];
  const busy=['queued','starting'].includes(job?.phase);
@@ -408,6 +414,9 @@ function operatorDocument(h,state){
   if(key==='HARMONIC_LAB_AUDIO_BACKEND'){
    const options=operatorBackends.filter(item=>item.value!=='disabled'||state.bodyWithoutAudio||environment[key]==='disabled');
    controls.push({id,component:'ChoicePicker',variant:'mutuallyExclusive',label,value,options});
+  }else if(key==='BEACON_OUTPUT_TARGET'){
+   if(environment.BEACON_INPUT_DEVICE!==undefined)continue;
+   controls.push({id,component:'ChoicePicker',variant:'mutuallyExclusive',label,value,options:spatializerOutputs});
   }else{
    const native=environment.BEACON_INPUT_DEVICE!==undefined;
    if(key.startsWith('BEACON_')&&key.endsWith('_DEVICE')!==native)continue;
@@ -438,6 +447,9 @@ function operatorProfile(current,context,allowDisabled){
    if(!Array.isArray(value)||value.length!==1||!operatorBackends.some(item=>item.value===value[0])||
       (value[0]==='disabled'&&!allowDisabled&&environment[key]!=='disabled'))return null;
    environment[key]=value[0];
+  }else if(key==='BEACON_OUTPUT_TARGET'){
+   if(!Array.isArray(value)||value.length!==1||!spatializerOutputs.some(item=>item.value===value[0]))return null;
+   if(!native)environment[key]=value[0];
   }else{
    if(typeof value!=='string'||value.length>512||/[\x00\r\n]/.test(value))return null;
    if(key.startsWith('BEACON_')&&key.endsWith('_DEVICE')!==native){if(value!=='')return null;continue;}

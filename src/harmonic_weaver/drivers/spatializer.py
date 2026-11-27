@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import socket
 import stat
+import subprocess
+import sys
 from threading import Lock
 import time
 from typing import Any
@@ -83,6 +85,51 @@ class NatureSamples:
         except OSError:
             return {}
         return samples
+
+
+class SpatializerRoutingReader:
+    """Read the owning launcher's graph status, at most once per two seconds."""
+
+    def __init__(self, reader: Path, output: str):
+        self._reader = reader
+        self._output = output
+        self._checked_at = float("-inf")
+        self._result = {"status": "checking"}
+        self._lock = Lock()
+
+    def read(self):
+        # Reuse the last observation while another viewer refreshes the graph.
+        if not self._lock.acquire(blocking=False):
+            return self.current()
+        try:
+            if time.monotonic() - self._checked_at >= 2:
+                self._result = self._observe()
+                self._checked_at = time.monotonic()
+            return self._result
+        finally:
+            self._lock.release()
+
+    def current(self):
+        return self._result
+
+    def _observe(self):
+        try:
+            reply = subprocess.run([sys.executable, str(self._reader), "--output", self._output, "--routing-status"],
+                                   capture_output=True, text=True, check=True, timeout=3.5)
+            state = json.loads(reply.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {"status": "unavailable"}
+        if not isinstance(state, dict):
+            return {"status": "unavailable"}
+        if state.get("status") == "profile":
+            return {"status": "profile"}
+        if state.get("status") != "observed":
+            return {"status": "unavailable"}
+        permitted = ("connected", "partial", "disconnected")
+        if (state.get("input") not in permitted or state.get("output") not in permitted
+                or state.get("microphone") not in (*permitted, "not_selected", "also_engine_input")):
+            return {"status": "unavailable"}
+        return {key: state[key] for key in ("status", "input", "output", "microphone")}
 
 
 class BeaconStateChanged(ValueError):

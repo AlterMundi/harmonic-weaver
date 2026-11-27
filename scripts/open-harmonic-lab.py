@@ -111,6 +111,13 @@ def ensure_spatializer_projection():
                               spatializer_projection_ready)
 
 
+PROFILE_AUDIO_ENV = {
+    'HARMONIC_LAB_AUDIO_BACKEND', 'HARMONIC_SHAPER_DEVICE', 'HARMONIC_LAB_TRACKING_DEVICE',
+    'BEACON_OUTPUT_TARGET', 'BEACON_INPUT_DEVICE', 'BEACON_OUTPUT_DEVICE',
+    'BEACON_INPUT_PORT', 'BEACON_VOICE_INPUT_PORT', 'BEACON_OUTPUT_LEFT', 'BEACON_OUTPUT_RIGHT',
+}
+
+
 def ensure_lab_session(port,session,flags,seconds,ready_check):
     if ready_check():return 'reused'
     checkout=Path.home()/'Projects/harmonic-weaver'
@@ -119,7 +126,10 @@ def ensure_lab_session(port,session,flags,seconds,ready_check):
     if subprocess.run(['tmux','has-session','-t','='+session],capture_output=True,timeout=4).returncode:
         with socket.socket() as sock:
             if sock.connect_ex(('127.0.0.1',port))==0:raise RuntimeError('La interfaz está ocupada por otra aplicación')
-        command=shlex.join([str(entry),'--guitar-lab',*flags])
+        # A running tmux server can have a different environment from its SSH client.
+        selected_env = [f'{key}={os.environ[key]}' for key in sorted(PROFILE_AUDIO_ENV | {'XDG_RUNTIME_DIR'})
+                        if key in os.environ]
+        command = shlex.join(['env', *selected_env, str(entry), '--guitar-lab', *flags])
         # Session entry owns its finite children and bounded component logs.
         subprocess.run(['tmux','new-session','-d','-s',session,command],check=True,timeout=4)
     deadline=time.monotonic()+seconds
@@ -155,9 +165,8 @@ def configuration(panel):
     selected=config.get('services',{})
     if set(selected)-set(services) or any(type(v) is not bool for v in selected.values()):raise ValueError('Selección de instrumentos inválida')
     services.update(selected)
-    allowed={'HARMONIC_LAB_AUDIO_BACKEND','HARMONIC_SHAPER_DEVICE','HARMONIC_LAB_TRACKING_DEVICE','BEACON_OUTPUT_TARGET','BEACON_INPUT_DEVICE','BEACON_OUTPUT_DEVICE','BEACON_INPUT_PORT','BEACON_VOICE_INPUT_PORT','BEACON_OUTPUT_LEFT','BEACON_OUTPUT_RIGHT'}
     environment=config.get('environment',{})
-    if set(environment)-allowed or any(not isinstance(v,str) or len(v)>512 or '\x00' in v for v in environment.values()):raise ValueError('Configuración de audio inválida')
+    if set(environment)-PROFILE_AUDIO_ENV or any(not isinstance(v,str) or len(v)>512 or '\x00' in v for v in environment.values()):raise ValueError('Configuración de audio inválida')
     os.environ.update(environment)
     return services
 
