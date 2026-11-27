@@ -46,10 +46,24 @@ desktop and narrow Chromium views without sending writes. An isolated
 Legion trial updated a preset from the native control, downloaded the
 matching JSON in the workstation web projection and imported a new
 copy without applying it. An old update and an older file version both
-returned 409. Protected remote preset file transfer and a live preset
-write on the user's current state remain outside this verification.
+returned 409. A live preset write on the user's current state remains
+outside this verification.
 The preceding source is retained under
 `body-weaver-presets.rollback.previous` in the launcher state.
+
+Protected Weaver preset downloads use gateway `e70e57608cd7`, Legion
+agent `26f74e1e9835` and Holodeck `e93cf79631b1`. The existing
+workstation selection and Weaver permission apply. The relay accepts
+only a preset ID and its exact 64-digit version, with a 256 KiB cap.
+The fixed agent returned a real saved preset byte-for-byte identical to
+the workstation response. A stale version returned 409, an unknown
+workstation returned 404 and anonymous HTTPS returned 401. Chromium's
+native worktable downloaded the confirmed JSON through the live receiver
+without sending a write. The isolated shared relay
+still passed an exact 6 MiB HarMoCAP download. Preset import remains on
+the workstation web projection. The prior agent is available as
+`harmonic-lab-agent.preset-download.rollback` and the prior gateway is
+`2e99086a4a71`.
 
 The performance controls were exercised in the Holodeck renderer and
 native web projection against a disposable Weaver Lab. The intensity
