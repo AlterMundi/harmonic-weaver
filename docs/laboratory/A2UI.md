@@ -295,8 +295,11 @@ requires its separately selected fixture.
   The updated body receiver on Legion serves Weaver, Shaper and HarMoCAP
   after a scoped stopped-to-ready cutover with its saved JACK profile.
   The protected receiver delivered a HarMoCAP event and rejected an old
-  session action after restart. Positive live media relay and the
-  published Holodeck browser package still await receiving verification. Browser uploads and manual device indices remain
+  session action after restart. The Holodeck browser package
+  `743e5670d304` passed exact installed and protected HTTPS readback.
+  A Chromium worktable fixture reused the actual running receiver and
+  kept the video view hidden while no source was selected. Positive live
+  media relay and paired browser acceptance remain open. Browser uploads and manual device indices remain
   in the native interface.
 - **Shaper:** master and per-voice gain write the existing Weaver preset.
   Per-voice mute and solo and the Shaper output level use the same preset
