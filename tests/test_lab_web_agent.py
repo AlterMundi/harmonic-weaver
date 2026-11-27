@@ -32,3 +32,34 @@ class AgentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td,patch.object(a,'STATE',Path(td)):
             for profile in ({'environment':{'PATH':'/arbitrary'}},{'services':{'shell':True}},{'command':'id'},{'environment':{'HARMONIC_SHAPER_DEVICE':'a\nb'}}):
                 with self.assertRaises(ValueError):a.dispatch({'op':'configure','profile':profile})
+
+    def test_projection_rejects_other_routes_and_surfaces(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(a, 'STATE', Path(td)), patch.object(a, 'HTTPConnection') as connect:
+            for request in (
+                {'op': 'projection-read', 'service': '../state'},
+                {'op': 'projection-read', 'service': 'weaver', 'host': 'other'},
+                {'op': 'projection-action', 'service': 'weaver',
+                 'envelope': {'version': '1.0', 'action': {'surfaceId': 'rostro'}}},
+            ):
+                with self.assertRaises(ValueError):
+                    a.dispatch(request)
+            connect.assert_not_called()
+
+    def test_projection_relays_weaver_conflict_as_a_receipt(self):
+        response = types.SimpleNamespace(
+            status=409,
+            getheader=lambda *_: 'application/json',
+            read=lambda _: b'{"messages":[]}',
+        )
+        envelope = {'version': '1.0', 'action': {'surfaceId': 'weaver'}}
+        with tempfile.TemporaryDirectory() as td, patch.object(a, 'STATE', Path(td)), patch.object(a, 'HTTPConnection') as connect:
+            connection = connect.return_value
+            connection.getresponse.return_value = response
+            receipt = a.dispatch({'op': 'projection-action', 'service': 'weaver', 'envelope': envelope})
+            connect.assert_called_once_with('127.0.0.1', 8765, timeout=6)
+            method, path, body, headers = connection.request.call_args.args
+            self.assertEqual((method, path), ('POST', '/api/a2ui/weaver/actions'))
+            self.assertEqual(json.loads(body), envelope)
+            self.assertEqual(headers, {'Content-Type': 'application/json'})
+            self.assertEqual(receipt, {'status': 409, 'payload': {'messages': []}})
+            connection.close.assert_called_once()

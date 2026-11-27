@@ -9,11 +9,50 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from http.client import HTTPConnection
 
 HOME=Path.home()
 STATE=HOME/'.local/state/harmonic-lab/web-control'
 LAUNCHER=HOME/'Projects/harmonic-weaver/scripts/open-harmonic-lab.py'
 SERVICES={'guitar':(18879,'Guitarra'),'audio':(5050,'Spatializer'),'body':(8765,'Weaver · HarMoCAP · Shaper')}
+PROJECTION_SURFACES = frozenset({'weaver', 'rostro', 'spatializer'})
+PROJECTION_LIMIT = 120 * 1024
+
+
+def project(request):
+    operation = request['op']
+    surface = request.get('service')
+    write = operation == 'projection-action'
+    fields = {'op', 'service', 'envelope'} if write else {'op', 'service'}
+    if set(request) != fields or not isinstance(surface, str) or surface not in PROJECTION_SURFACES:
+        raise ValueError('Superficie del laboratorio no admitida')
+    path = f'/api/a2ui/{surface}'
+    body = None
+    if write:
+        envelope = request['envelope']
+        action = envelope.get('action') if isinstance(envelope, dict) else None
+        if (not isinstance(action, dict) or envelope.get('version') != '1.0'
+                or action.get('surfaceId') != surface):
+            raise ValueError('Acción de otra superficie del laboratorio')
+        path += '/actions'
+        body = json.dumps(envelope, allow_nan=False).encode()
+        if len(body) > 15 * 1024:
+            raise ValueError('Acción del laboratorio demasiado grande')
+    connection = HTTPConnection('127.0.0.1', SERVICES['body'][0], timeout=6)
+    try:
+        connection.request('POST' if write else 'GET', path, body,
+                           {'Content-Type': 'application/json'} if write else {})
+        response = connection.getresponse()
+        if response.status not in {200, 409}:
+            status = response.status if response.status in {403, 422, 503} else 503
+            return {'status': status, 'payload': {'message': 'El instrumento no pudo responder.'}}
+        content = response.read(PROJECTION_LIMIT + 1)
+        if (len(content) > PROJECTION_LIMIT
+                or response.getheader('Content-Type', '').split(';', 1)[0] != 'application/json'):
+            raise ValueError('Respuesta del instrumento inválida')
+        return {'status': response.status, 'payload': json.loads(content)}
+    finally:
+        connection.close()
 
 def atomic(path,data):
     pending=path.with_suffix('.pending');pending.write_text(json.dumps(data,ensure_ascii=False)+'\n');os.replace(pending,path)
@@ -58,8 +97,11 @@ def worker(ident,names):
 
 def dispatch(request):
     STATE.mkdir(parents=True,exist_ok=True)
-    if not isinstance(request,dict) or set(request)-{'op','service','id','profile'}:raise ValueError('Solicitud inválida')
+    if not isinstance(request,dict):raise ValueError('Solicitud inválida')
     op=request.get('op')
+    if op in ('projection-read', 'projection-action'):
+        return project(request)
+    if set(request)-{'op','service','id','profile'}:raise ValueError('Solicitud inválida')
     if op=='status':return snapshot()
     if op=='configure':
         profile=request.get('profile')

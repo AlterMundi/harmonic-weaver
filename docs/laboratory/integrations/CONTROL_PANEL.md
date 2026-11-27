@@ -39,7 +39,8 @@ operator installation tool: public key plus a private receiving JSON with
 browser identity, login or pairing system. Non-Linux installation remains with
 the receiving operator's actual native route; the script refuses before mutation.
 
-The agent exposes only `status`, `start` and `configure` with closed validation.
+The agent exposes `status`, `start`, `configure` and the fixed A2UI operations
+below, with closed validation.
 It imports the existing `scripts/open-harmonic-lab.py` service functions; no URI
 registration is required. It reuses the existing finite controller, Spatializer
 and body launchers. The body component contains Weaver, HarMoCAP and its managed
@@ -94,6 +95,39 @@ Code rollback preserves receiving profiles and live instruments. Removing the
 transport later withdraws only its dedicated account/key, fixed agent and narrow
 sudo fragment after its own job has finished; it must not alter any pre-existing
 human login. Restoring UI code does not stop a motor/camera/audio operation.
+
+## A2UI receiving route
+
+For an authorized receiver running the Lab A2UI branch, the Home host entry
+can select supported surfaces through `projectionSurfaces`, for example
+`["weaver"]`. An absent or empty selection leaves the old panel behavior and
+grants no A2UI route. Only assign this selection to an audience already
+authorized to operate those instruments on that receiver. The current panel
+relies on its enclosing Home audience, so a service instance with multiple
+receivers must keep them within that already authorized audience.
+
+- `GET api/a2ui/weaver?host=<selected-id>` returns the instrument's A2UI snapshot.
+- `POST api/a2ui/weaver/actions?host=<selected-id>` sends the A2UI action
+  envelope with the existing `X-Lab-CSRF` header. The receiver returns the
+  Lab's action result or its conflict status; the transport never retries
+  a write.
+
+The same contract recognizes the existing `rostro` and `spatializer`
+surfaces when selected. The restricted agent contacts only the fixed
+loopback Weaver endpoint for these operations. It cannot forward arbitrary
+requests or choose a port, and checks that each action targets the selected
+surface. The Lab remains responsible for validating the command and checking
+its current session or engine revision. Concurrent snapshot reads of the same
+surface share one request and a one-second cache. An action invalidates that
+surface's cache. Reading a surface never starts a service.
+
+The HTTP adapter and restricted-agent implementation were qualified locally
+against an actual device-free Weaver session using a local substitute for
+the SSH invocation. The test applied and restored a gain, independently
+read Weaver's revision, and checked stale revision, wrong surface, unselected
+receiver and CSRF rejection. The deployed SSH invocation and a mounted
+Holodeck receiver remain to be qualified. This route supplies snapshots and
+action receipts; it does not yet carry the Lab's live stream.
 
 Observed selected Linux receiving evidence is retained in the owning Harmonic
 Lab work record: HTTP stopped-to-ready Spatializer/body startup, guitar reuse,
