@@ -14,7 +14,7 @@ from .controls import (
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StartIndexedCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
     CopyTakeExport, VerifyTakeCopy,
-    ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl,
+    ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl, MarkPerformance, MarkObservation,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
@@ -24,10 +24,11 @@ PRESET_FILE_LIMIT = 256 * 1024
 ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
 TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "startIndexedCamera", "stopHostCamera",
-                    "selectCameraPerson", "calibrateCameraPerson", "startCapture", "stopCapture",
+                    "startCapture", "stopCapture",
                     "prepareTakePreview", "cancelTakeExport", "copyTakeExport", "verifyTakeCopy",
                     "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo"}
-HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", *TRACKING_ACTIONS}
+HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", "selectCameraPerson",
+                   "calibrateCameraPerson", "markPerformance", *TRACKING_ACTIONS}
 OPERATIONS = {"apply_master": "setMaster", "apply_output": "setOutputGain", "undo": "undo", "redo": "redo"}
 
 
@@ -73,6 +74,11 @@ class MacroContext(Contract):
     revision: int = Field(ge=0, strict=True)
     macroId: str = Field(min_length=1, max_length=80)
     value: Number = Field(ge=0, le=1)
+
+
+class MarkPerformanceContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    target: MarkObservation
 
 
 class VideoSessionContext(Contract):
@@ -185,11 +191,12 @@ class Action(Contract):
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
                   "startHostCamera", "startIndexedCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
                   "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
-                  "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy", "setPerformanceControl", "applyMacro"]
+                  "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
+                  "setPerformanceControl", "applyMacro", "markPerformance"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
     timestamp: AwareDatetime = Field(strict=False)
-    context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext | MacroContext |
+    context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext | MacroContext | MarkPerformanceContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | PrepareTakeContext | CopyExportContext | VerifyCopyContext | CancelExportContext |
@@ -580,6 +587,18 @@ def take_copy_controls(copies, export_status):
     return data, section
 
 
+def experience_mark_controls(count, target):
+    children = ["experience_marks_count"]
+    controls = [{"id": "experience_marks", "component": "Column", "children": children},
+                {"id": "experience_marks_count", "component": "Text",
+                 "text": f"Marcas de interpretación en esta sesión · {count}"}]
+    if target:
+        children.append("mark_performance")
+        controls.extend(button("mark_performance", "Marcar «se siente bien»", "markPerformance", revision=False,
+                               sessionId=path("sessionId"), target=path("experienceMarkTarget")))
+    return {"experienceMarkTarget": target, "experienceMarkCount": count}, controls
+
+
 def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbox, video_preview):
     source = state.get("source") or {}
     job = source.get("job") or {}
@@ -864,6 +883,12 @@ def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), 
         data["video"], video_components = video_control(controls["video"])
         components[0]["children"].append("video_transport")
         components.extend(video_components)
+    if tracking:
+        data["sourceRevision"] = controls["source_revision"]
+        tracking_data, tracking_components = live_tracking_controls(tracking)
+        data.update(tracking_data)
+        components[0]["children"].append("live_tracking")
+        components.extend(tracking_components)
     performance, performance_section = performance_controls(controls)
     data.update(performance)
     components[0]["children"].append("performance_controls")
@@ -886,6 +911,8 @@ def domain_command(action: Action):
     context = action.context
     target = {"session_id": context.sessionId}
     pair = action.name, action.sourceComponentId
+    if pair == ("markPerformance", "mark_performance") and isinstance(context, MarkPerformanceContext):
+        return MarkPerformance(**target, target=context.target)
     if isinstance(context, PerformanceContext) and pair == ("setPerformanceControl", "apply_" + context.control):
         return SetPerformanceControl(**target, revision=context.revision, control=context.control, value=context.value)
     if isinstance(context, MacroContext) and pair == ("applyMacro", "apply_macro_" + context.macroId):
@@ -1279,8 +1306,15 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                     if recording_storage is not None and recording["export"]["status"] in {"complete", "mkv_ready"}:
                         recording["copies"] = recording_storage.projection(recording["export"]["id"])
             presets = store.preset_choices() if surface_id == "weaver" else ()
-            return surface(state, surface_id, tracked_sources=choices, saved_videos=saved,
-                           camera=camera, capture=recording, presets=presets, inbox=inbox, video_preview=video_preview)
+            data, components = surface(state, surface_id, tracked_sources=choices, saved_videos=saved,
+                                      camera=camera, capture=recording, presets=presets, inbox=inbox, video_preview=video_preview)
+            if runtime is not None and surface_id in {"weaver", "harmocap"}:
+                mark_data, mark_components = experience_mark_controls(store.experience_mark_count(),
+                                                                      runtime.experience_mark_target())
+                data.update(mark_data)
+                components[0]["children"].append("experience_marks")
+                components.extend(mark_components)
+            return data, components
 
         @endpoints.get(f"/{surface_id}")
         def read_surface():

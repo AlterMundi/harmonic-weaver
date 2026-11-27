@@ -685,7 +685,7 @@ class LaboratoryRuntime:
         with self._lock:
             return self.camera.capture_preview() if self.kind=='camera' else None
 
-    def mark(self, text, *, category="note"):
+    def mark(self, text, *, category="note", observation=None):
         # Match the stored observation epoch, not an unprocessed seek/loop.
         with self._lock, self.store._lock:
             from .capture import CaptureSession
@@ -693,7 +693,30 @@ class LaboratoryRuntime:
             self.store.mark(text, category=category,
                             observed_epoch=self.epoch if self.epoch>=0 else None,
                             transport_epoch=self.transport.epoch,
-                            frame_time_s=self.frame.source_time_s if self.frame else None,source_identity=identity)
+                            frame_time_s=self.frame.source_time_s if self.frame else None,
+                            source_identity=identity, observation=observation)
+
+    def experience_mark_target(self):
+        with self._lock:
+            if self.kind == "camera":
+                frame = self._live_frame(self.camera.snapshot())
+            elif self.kind == "video" and self.epoch == self.transport.epoch:
+                frame = self.frame
+            else:
+                return None
+            if frame is None or not any(person.person_id == self.person_id for person in frame.persons):
+                return None
+            return {"source_revision": self.source_revision, "epoch": self.transport.epoch,
+                    "stream_id": frame.stream_id, "person_id": self.person_id}
+
+    def mark_experience(self, **target):
+        with self._source_lock, self._lock:
+            if target != self.experience_mark_target():
+                raise RevisionConflict("Cambió la persona o el seguimiento que ibas a marcar.")
+            self.mark("Se siente bien", category="experience", observation={
+                "source_id":self.frame.source_id, "person_id":self.person_id,
+                "calibration_id":self.calibration.id if self.calibration else None,
+            })
 
     def capture_boundary(self, *, recording_revision=None, record_camera=False):
         # Same lock order as tick: runtime before store. No disk writer here.

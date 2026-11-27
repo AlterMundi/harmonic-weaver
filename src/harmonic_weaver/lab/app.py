@@ -466,6 +466,9 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
             result["host_camera"] = host_camera.projection(state["source"])
         if runtime is not None and state["source"].get("kind") != "camera":
             result["saved_videos"] = runtime.library.saved_choices()
+        if runtime is not None:
+            result["experience_marks"] = {"count": session.experience_mark_count(),
+                                          "target": runtime.experience_mark_target()}
         if runtime is not None and perception is not None:
             result["video_preparation"] = runtime.library.inbox_state()
         if capture is not None:

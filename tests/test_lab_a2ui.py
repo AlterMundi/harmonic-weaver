@@ -612,11 +612,14 @@ def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tm
                 assert "/private/" not in response.text
                 return response.json()[0]["createSurface"]
 
-            def send(name, component, revision, **context):
-                return client.post("/api/a2ui/harmocap/actions", json={"version": "1.0", "action": {
-                    "name": name, "surfaceId": "harmocap", "sourceComponentId": component,
+            def send(name, component, revision, *, surface="harmocap", **context):
+                target = {"sessionId": store.state.session_id, **context}
+                if revision is not None:
+                    target["sourceRevision"] = revision
+                return client.post(f"/api/a2ui/{surface}/actions", json={"version": "1.0", "action": {
+                    "name": name, "surfaceId": surface, "sourceComponentId": component,
                     "timestamp": "2026-11-27T00:00:00Z",
-                    "context": {"sessionId": store.state.session_id, "sourceRevision": revision, **context},
+                    "context": target,
                 }})
 
             initial = view()["dataModel"]
@@ -643,7 +646,7 @@ def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tm
             current = view()["dataModel"]
             assert current["livePerson"] == ["live-a"]
             assert send("selectCameraPerson", "apply_live_person", current["sourceRevision"], streamId=stream,
-                        person=["live-b"], previousPersonId="live-a").status_code == 200
+                        person=["live-b"], previousPersonId="live-a", surface="weaver").status_code == 200
             assert view()["dataModel"]["livePerson"] == ["live-b"]
             calibration = dict(personId="live-b", previousCalibrationId="")
             assert send("calibrateCameraPerson", "calibrate_live", current["sourceRevision"], streamId="old",
@@ -657,9 +660,25 @@ def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tm
             assert client.get("/api/state").json()["calibration"]["person_id"] == "live-b"
             weaver = client.get("/api/a2ui/weaver").json()[0]["createSurface"]["dataModel"]
             assert weaver["liveCalibration"] == "Persona 2 · calibrada"
+            assert weaver["livePerson"] == ["live-b"]
+            marker = weaver["experienceMarkTarget"]
+            assert marker["person_id"] == "live-b"
+            with client.websocket_connect("ws://127.0.0.1/api/a2ui/harmocap/live") as peer:
+                assert peer.receive_json()[0]["createSurface"]["dataModel"]["experienceMarkCount"] == 0
+                assert send("markPerformance", "mark_performance", None, target=marker, surface="weaver").status_code == 200
+                update = peer.receive_json()[0]["updateDataModel"]
+                assert update["path"] == "/experienceMarkCount" and update["value"] == 1
+            marks = client.get("/api/marks/snapshot?category=experience").json()["marks"]
+            assert len(marks) == 1
+            assert marks[0]["event"]["payload"]["observed_epoch"] == marker["epoch"]
+            assert marks[0]["event"]["payload"]["person_id"] == "live-b"
+            assert marks[0]["event"]["payload"]["source_id"] == "camera-1"
+            assert client.get("/api/lab/controls").json()["experience_marks"]["count"] == 1
             camera.frame = camera.frame.model_copy(update={
                 "captured_monotonic_s": timestamp - 5, "available_monotonic_s": timestamp - 5})
             runtime.tick()
+            assert send("markPerformance", "mark_performance", None, target=marker, surface="weaver").status_code == 409
+            assert view()["dataModel"]["experienceMarkTarget"] is None
             assert all(c["id"] != "calibrate_live" for c in view()["components"])
             assert send("calibrateCameraPerson", "calibrate_live", current["sourceRevision"], streamId=stream,
                         personId="live-b", previousCalibrationId=native_tracking["calibration_id"]).status_code == 409

@@ -208,11 +208,22 @@ class SetFaceFundamental(RevisionTarget):
     fundamental_hz: Number = Field(ge=FACE_HOME_HZ, le=FACE_MAX_HZ)
 
 
+class MarkObservation(Contract):
+    source_revision: int = Field(ge=0)
+    epoch: int = Field(ge=0)
+    stream_id: str = Field(min_length=1, max_length=128)
+    person_id: str = Field(min_length=1, max_length=128)
+
+
+class MarkPerformance(SessionTarget):
+    action: Literal["markPerformance"] = "markPerformance"
+    target: MarkObservation
+
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetPerformanceControl | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
                     StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport | CopyTakeExport | VerifyTakeCopy |
-                    ApplySavedPreset | ReplaceSavedPreset | SavePresetCopy,
+                    ApplySavedPreset | ReplaceSavedPreset | SavePresetCopy | MarkPerformance,
                     Field(discriminator="action")]
 
 
@@ -264,6 +275,10 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
                   exports=None, perception=None, recording_storage=None):
     if command.session_id != store.state.session_id:
         raise RevisionConflict("La sesión de laboratorio cambió.")
+    if isinstance(command, MarkPerformance):
+        if runtime is None:
+            raise ValueError("No hay seguimiento para marcar.")
+        return runtime.mark_experience(**command.target.model_dump())
     if isinstance(command, (CopyTakeExport, VerifyTakeCopy)):
         if exports is None or recording_storage is None:
             raise ValueError("La copia de tomas no está disponible.")

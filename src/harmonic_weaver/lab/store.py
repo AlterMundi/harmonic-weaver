@@ -80,6 +80,7 @@ class SessionStore:
         self._undo: list[Preset] = []
         self._redo: list[Preset] = []
         self._preset_choices = None
+        self._experience_marks = 0
 
     def _prepare(self, preset):
         validate_macros(preset)
@@ -89,9 +90,10 @@ class SessionStore:
         with self._lock:
             self._db.close()
 
-    def _event(self, kind, payload, revision=None):
+    def _event(self, kind, payload, revision=None, *, source_time_s=None):
         event = SessionEvent(session_id=self.state.session_id,
-                             monotonic_s=time.monotonic(), source_time_s=self.state.position_s,
+                             monotonic_s=time.monotonic(),
+                             source_time_s=self.state.position_s if source_time_s is None else source_time_s,
                              kind=kind, revision=self.state.desired_revision if revision is None else revision,
                              payload={"source_id": self.state.source_id, "person_id": self.state.person_id,
                                       "calibration_id": self.state.calibration_id, **payload})
@@ -386,18 +388,28 @@ class SessionStore:
             return [Calibration.model_validate_json(r[0]).model_dump()
                     for r in self._db.execute("SELECT payload FROM calibrations ORDER BY id")]
 
-    def mark(self, text, *, category="note", observed_epoch=None, transport_epoch=None, frame_time_s=None, source_identity=None):
+    def mark(self, text, *, category="note", observed_epoch=None, transport_epoch=None, frame_time_s=None,
+             source_identity=None, observation=None):
         if category not in ("note","preparation","deployment","release","experience"):
             raise ValueError("Unknown mark category")
         if not isinstance(text, str) or not 1 <= len(text) <= 500:
             raise ValueError("mark must have 1..500 characters")
-        with self._lock, self._db:
-            self._event("mark", {"text": text, "preset_id": self.preset.id,
-                                 "annotation_category": category, "annotation_origin": "human_button",
-                                 "timing_basis": "latest_observed_source_time",
-                                 "reaction_latency_corrected": False,
-                                 "observed_epoch": observed_epoch, "transport_epoch": transport_epoch,
-                                 "frame_time_s": frame_time_s, "source_identity":source_identity})
+        with self._lock:
+            with self._db:
+                self._event("mark", {"text": text, "preset_id": self.preset.id,
+                                     "annotation_category": category, "annotation_origin": "human_button",
+                                     "timing_basis": "latest_observed_source_time",
+                                     "reaction_latency_corrected": False,
+                                     "observed_epoch": observed_epoch, "transport_epoch": transport_epoch,
+                                     "frame_time_s": frame_time_s, "source_identity":source_identity,
+                                     **(observation or {})},
+                            source_time_s=frame_time_s if observation is not None else None)
+            if category == "experience":
+                self._experience_marks += 1
+
+    def experience_mark_count(self):
+        with self._lock:
+            return self._experience_marks
 
     def marks_snapshot(self, *, source_id=None, person_id=None, start_s=None, end_s=None, category=None, session_id=None, observed_epoch=None, through_sequence=None):
         if through_sequence is not None and (type(through_sequence) is not int or through_sequence<0):
