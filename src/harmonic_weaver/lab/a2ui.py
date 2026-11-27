@@ -1,7 +1,7 @@
 """A2UI 1.0 view of the same revisioned Weaver configuration used by the Lab."""
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request, WebSocket
+from fastapi import APIRouter, HTTPException, Query, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import AwareDatetime, Field, ValidationError
 
@@ -19,12 +19,15 @@ from .controls import (
     CopyTakeExport, VerifyTakeCopy,
     ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl, MarkPerformance, MarkObservation,
     CaptureBodyPose, ALGORITHM_FIELDS, AlgorithmSection, SetAlgorithmSection, SetVoiceRoute, CreateVoiceRoute,
+    EditVoiceRoute, EditVoiceRouteTerm, AppendVoiceRouteTerm, RemoveVoiceRouteTerm, VoiceRouteSettings, VoiceRouteTerm,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
 )
 from .routing import signal_catalog
 from .store import RevisionConflict, SessionStore
 
 SURFACE = "weaver"
+VOICE_ROUTE_VIEW_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,79}(?:\.(?:[0-9]|[12][0-9]|3[01]))?$"
+VoiceRouteView = Annotated[str | None, Query(pattern=VOICE_ROUTE_VIEW_PATTERN)]
 PRESET_FILE_LIMIT = 256 * 1024
 ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch", "setShaperOutput"}
@@ -134,6 +137,39 @@ class CreateVoiceRouteContext(Contract):
     voice: list[str] = Field(min_length=1, max_length=1)
     target: list[VoiceParameter] = Field(min_length=1, max_length=1)
     source: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(min_length=1, max_length=1)
+
+
+class VoiceRouteEditContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0)
+    routeId: Identifier
+
+
+class EditRouteSettingsContext(VoiceRouteEditContext):
+    voice: list[str] = Field(min_length=1, max_length=1)
+    parameter: list[VoiceParameter] = Field(min_length=1, max_length=1)
+    mix: list[Literal["sum", "mean", "max", "product"]] = Field(min_length=1, max_length=1)
+    missing: list[Literal["silence", "zero"]] = Field(min_length=1, max_length=1)
+    clamp_min: Number
+    clamp_max: Number
+    smoothing_s: Number
+
+
+class RouteTermTargetContext(VoiceRouteEditContext):
+    index: int = Field(ge=0, le=31)
+
+
+class RouteTermAppendContext(VoiceRouteEditContext):
+    source: list[str] = Field(min_length=1, max_length=1)
+
+
+class RouteTermEditContext(RouteTermTargetContext):
+    source: list[str] = Field(min_length=1, max_length=1)
+    weight: Number
+    offset: Number
+    exponent: Number
+    deadband: Number
+    absolute: bool
 
 
 class MacroContext(Contract):
@@ -293,13 +329,15 @@ class Action(Contract):
                   "startCapture", "stopCapture", "recoverTake", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
                   "selectPreparedTake", "saveTakeProfile", "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
                   "setPerformanceControl", "setPauseBehavior", "setMovementResponse", "setZoneResponse",
-                  "setBodyVolume", "setAlgorithmSection", "setVoiceRoute", "createVoiceRoute", "captureBodyPose", "applyMacro", "markPerformance", "setShaperOutput"]
+                  "setBodyVolume", "setAlgorithmSection", "setVoiceRoute", "createVoiceRoute", "editVoiceRoute", "editVoiceRouteTerm",
+                  "appendVoiceRouteTerm", "removeVoiceRouteTerm", "captureBodyPose", "applyMacro", "markPerformance", "setShaperOutput"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
     timestamp: AwareDatetime = Field(strict=False)
     context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext |
               PauseBehaviorContext | VoiceTimbreContext | MovementResponseContext | ZoneResponseContext | BodyVolumeContext |
-              AlgorithmContext | VoiceRouteContext | CreateVoiceRouteContext | MacroContext | MarkPerformanceContext | CaptureBodyPoseContext | ShaperOutputContext |
+              AlgorithmContext | VoiceRouteContext | CreateVoiceRouteContext | EditRouteSettingsContext |
+              RouteTermAppendContext | RouteTermEditContext | RouteTermTargetContext | MacroContext | MarkPerformanceContext | CaptureBodyPoseContext | ShaperOutputContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | RecoverTakeContext | PrepareTakeContext | CopyExportContext |
@@ -707,8 +745,9 @@ def voice_route_controls(routes, voices):
     if route_options:
         nodes.extend([
             {"id": "voice_route_list", "component": "Column",
-             "children": ["routeSelection", "enable_voice_route", "disable_voice_route"]},
+             "children": ["routeSelection", "open_voice_route", "enable_voice_route", "disable_voice_route"]},
             choice("routeSelection", "Conexión", route_options),
+            *button("open_voice_route", "Editar conexión", "showVoiceRoute", revision=False, selection=path("routeSelection")),
             *button("enable_voice_route", "Habilitar conexión", "setVoiceRoute",
                     route=path("routeSelection"), enabled=True),
             *button("disable_voice_route", "Deshabilitar conexión", "setVoiceRoute",
@@ -734,6 +773,94 @@ def voice_route_controls(routes, voices):
         ])
     else:
         nodes.append({"id": "voice_route_create", "component": "Text", "text": "El preset alcanzó el límite de ruteos."})
+    return data, nodes
+
+
+def voice_route_editor(state, selection):
+    route_id, _, part = selection.partition(".")
+    preset = state["preset"]
+    data = {"sessionId": state["session"]["session_id"], "revision": state["session"]["desired_revision"],
+            "routeId": route_id}
+    route = next((item for item in preset["routes"] if item["id"] == route_id), None)
+    nodes = [{"id": "root", "component": "Column", "children": []}]
+    children = nodes[0]["children"]
+
+    def add(*new):
+        for node in new:
+            if node["id"].endswith("_label"):
+                continue
+            children.append(node["id"])
+        nodes.extend(new)
+
+    def navigate(ident, label, selected):
+        add(*button(ident, label, "showVoiceRoute", revision=False, selection=selected))
+
+    def title(label):
+        add({"id": "route_detail_title", "component": "Text", "text": label})
+
+    def choose(key, label, value, options, *, filterable=False):
+        data[key] = [value] if value is not None else []
+        add({"id": f"edit_route_{key}", "component": "ChoicePicker", "label": label, "variant": "mutuallyExclusive",
+             "value": path(key), "options": [{"value": item, "label": text} for item, text in options.items()],
+             "filterable": filterable})
+
+    def tune(document, labels):
+        for key, label in labels.items():
+            data[key] = document[key]
+            node = {"id": f"edit_route_{key}", "label": label, "value": path(key)}
+            if isinstance(data[key], bool):
+                node.update(component="CheckBox")
+            else:
+                node.update(component="TextField", variant="number")
+            add(node)
+
+    navigate("return_to_weaver", "Volver a Weaver", [])
+    if route is None:
+        title("Esta conexión ya no está en el preset activo.")
+        return data, nodes
+
+    route_target = {"routeId": path("routeId")}
+    catalog = signal_catalog()
+    sources = {signal: f"{voice_route_signal_label(signal, catalog)} ({unit})" for signal, unit in catalog.items()}
+    terms = route["terms"]
+    if part:
+        navigate("return_to_route", "Volver a la conexión", [route_id])
+        index = int(part)
+        if index >= len(terms):
+            title("Esta entrada ya no está en la conexión.")
+            return data, nodes
+        term = terms[index]
+        title(f"Entrada {index + 1} · {voice_route_signal_label(term['source'], catalog)}")
+        choose("source", "Señal de entrada", term["source"], sources, filterable=True)
+        fields = {"weight": "Peso", "offset": "Desplazamiento", "exponent": "Exponente",
+                  "deadband": "Zona muerta", "absolute": "Usar valor absoluto"}
+        tune(term, fields)
+        target = {**route_target, "index": index}
+        add(*button("apply_voice_route_term", "Aplicar transformación", "editVoiceRouteTerm", **target,
+                    source=path("source"), **{key: path(key) for key in fields}))
+        if len(terms) > 1:
+            add(*button("remove_voice_route_term", "Quitar esta entrada", "removeVoiceRouteTerm", **target))
+        return data, nodes
+
+    title("Editar conexión activa" if route["enabled"] else "Editar conexión inactiva")
+    choose("voice", "Voz destino", str(route["voice"]), {
+        str(voice["id"]): f'{voice["id"]} · {voice["label"]}' for voice in preset["voices"]
+    })
+    choose("parameter", "Parámetro", route["target"], VOICE_ROUTE_PARAMETERS)
+    choose("mix", "Combinar entradas", route["mix"],
+           {"sum": "Sumar", "mean": "Promediar", "max": "Máximo", "product": "Multiplicar"})
+    choose("missing", "Cuando falta una señal", route["missing"],
+           {"silence": "Silenciar la voz", "zero": "Usar cero para esa entrada"})
+    fields = {"clamp_min": "Límite inferior", "clamp_max": "Límite superior", "smoothing_s": "Suavizado (s)"}
+    tune(route, fields)
+    add(*button("apply_voice_route", "Aplicar ajustes de la conexión", "editVoiceRoute", **route_target,
+                **{key: path(key) for key in ("voice", "parameter", "mix", "missing", *fields)}))
+    for index, term in enumerate(terms):
+        navigate(f"open_voice_term_{index}", f"Entrada {index + 1} · {voice_route_signal_label(term['source'], catalog)}",
+                 [f"{route_id}.{index}"])
+    if len(terms) < 32:
+        choose("source", "Nueva señal", None, sources, filterable=True)
+        add(*button("append_voice_route_term", "Agregar entrada", "appendVoiceRouteTerm", **route_target, source=path("source")))
     return data, nodes
 
 
@@ -1478,6 +1605,13 @@ def shaper_output_controls(output, state):
     return data, components
 
 
+def voice_choice(values):
+    voice = values[0]
+    if voice not in {str(i) for i in range(1, 33)}:
+        raise ValueError("Elegí una voz del preset.")
+    return int(voice)
+
+
 def domain_command(action: Action):
     context = action.context
     target = {"session_id": context.sessionId}
@@ -1506,11 +1640,22 @@ def domain_command(action: Action):
     ):
         return SetVoiceRoute(**target, revision=context.revision, route_id=context.route[0], enabled=context.enabled)
     if isinstance(context, CreateVoiceRouteContext) and pair == ("createVoiceRoute", "create_voice_route"):
-        voice = context.voice[0]
-        if voice not in {str(i) for i in range(1, 33)}:
-            raise ValueError("Elegí una voz del preset.")
-        return CreateVoiceRoute(**target, revision=context.revision, voice=int(voice),
+        return CreateVoiceRoute(**target, revision=context.revision, voice=voice_choice(context.voice),
                                 target=context.target[0], source=context.source[0])
+    if isinstance(context, VoiceRouteEditContext):
+        route = dict(**target, revision=context.revision, route_id=context.routeId)
+        if isinstance(context, EditRouteSettingsContext) and pair == ("editVoiceRoute", "apply_voice_route"):
+            settings = {key: getattr(context, key) for key in ("clamp_min", "clamp_max", "smoothing_s")}
+            return EditVoiceRoute(**route, settings=VoiceRouteSettings(
+                voice=voice_choice(context.voice), target=context.parameter[0], mix=context.mix[0],
+                missing=context.missing[0], **settings))
+        if isinstance(context, RouteTermEditContext) and pair == ("editVoiceRouteTerm", "apply_voice_route_term"):
+            term = context.model_dump(include={"weight", "offset", "exponent", "deadband", "absolute"})
+            return EditVoiceRouteTerm(**route, index=context.index, term=VoiceRouteTerm(source=context.source[0], **term))
+        if isinstance(context, RouteTermAppendContext) and pair == ("appendVoiceRouteTerm", "append_voice_route_term"):
+            return AppendVoiceRouteTerm(**route, source=context.source[0])
+        if type(context) is RouteTermTargetContext and pair == ("removeVoiceRouteTerm", "remove_voice_route_term"):
+            return RemoveVoiceRouteTerm(**route, index=context.index)
     if isinstance(context, MovementResponseContext) and pair == ("setMovementResponse", "apply_movement_response"):
         return SetMovementResponse(**target, revision=context.revision, settings=context.settings)
     if isinstance(context, ZoneResponseContext) and pair == ("setZoneResponse", f"apply_movement_zone_{context.zone}"):
@@ -1904,7 +2049,9 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
     native = APIRouter()
 
     def mount_controls(surface_id: ControlSurface):
-        def current():
+        def current(voice_route=None):
+            if surface_id == "weaver" and voice_route is not None:
+                return voice_route_editor(store.snapshot(), voice_route)
             state = snapshot()
             choices = ()
             saved = ()
@@ -1959,17 +2106,17 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
             return data, components
 
         @endpoints.get(f"/{surface_id}")
-        def read_surface():
-            return JSONResponse([initial_message(surface_id, *current())],
+        def read_surface(voice_route: VoiceRouteView = None):
+            return JSONResponse([initial_message(surface_id, *current(voice_route))],
                                 headers={"Cache-Control": "no-store"})
 
         @endpoints.websocket(f"/{surface_id}/live")
-        async def live(websocket: WebSocket):
-            await project(websocket, local_request, surface_id, current, .1)
+        async def live(websocket: WebSocket, voice_route: VoiceRouteView = None):
+            await project(websocket, local_request, surface_id, lambda: current(voice_route), .1)
 
         @endpoints.get(f"/{surface_id}/events")
-        async def events():
-            return event_stream(surface_id, current, .1)
+        async def events(voice_route: VoiceRouteView = None):
+            return event_stream(surface_id, lambda: current(voice_route), .1)
 
         @endpoints.post(f"/{surface_id}/actions")
         def perform_action(envelope: ActionEnvelope):

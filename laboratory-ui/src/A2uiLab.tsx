@@ -11,6 +11,7 @@ const name = {weaver: "Weaver", shaper: "Shaper", harmocap: "HarMoCAP"}[mainSurf
 
 type VideoPreview = Playback & {sessionId: string; jobId: string; generation: string};
 type PreparedTake = {sessionId: string; exportId: string; mp4?: string; mkv?: string};
+const routeViewPattern = /^[a-z0-9][a-z0-9_-]{0,79}(?:\.(?:[0-9]|[12][0-9]|3[01]))?$/;
 const mediaId = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
 
 function takeKey(take?: PreparedTake) {
@@ -263,6 +264,7 @@ function Lab() {
   const [online, setOnline] = useState(false);
   const [status, setStatus] = useState(`Abriendo ${name}…`);
   const [pending, setPending] = useState(false);
+  const [voiceRoute, setVoiceRoute] = useState("");
   const [watchSpatializer, setWatchSpatializer] = useState(false);
   const [spatializer, setSpatializer] = useState<LabSurface>();
   const [spatialStatus, setSpatialStatus] = useState("");
@@ -287,6 +289,19 @@ function Lab() {
           }
           return;
         }
+        if (instrument === "weaver" && message.action.name === "showVoiceRoute") {
+          const selection = message.action.context?.selection;
+          if (!Array.isArray(selection) || selection.length > 1) return;
+          const route = selection[0];
+          if (typeof route === "string" && routeViewPattern.test(route)) {
+            openRoute(route);
+          } else if (message.action.sourceComponentId === "return_to_weaver" && selection.length === 0) {
+            openRoute("");
+          } else {
+            setStatus("Elegí una conexión para editar.");
+          }
+          return;
+        }
         const statusFor = instrument === mainSurface ? setStatus : setSpatialStatus;
         busy = true;
         setPending(true);
@@ -302,6 +317,10 @@ function Lab() {
             statusFor("El laboratorio cambió en otra interfaz. Revisá el estado y volvé a intentarlo.");
           } else if (response.ok) {
             statusFor("Cambio aplicado.");
+            if (instrument === "weaver" && message.action.name === "removeVoiceRouteTerm") {
+              const id = message.action.context?.routeId;
+              if (typeof id === "string" && routeViewPattern.test(id)) openRoute(id);
+            }
           } else if (response.status === 503) {
             statusFor("No se pudo confirmar el cambio.");
           } else {
@@ -316,17 +335,29 @@ function Lab() {
       },
     });
     activeProcessor.current = processor;
-    const unfollow = follow(mainSurface, processor, (next) => {
-      connected = true;
-      setSurface(next);
-      setOnline(true);
-      setStatus("");
-    }, () => {
+    function followView(route: string) {
+      return follow(mainSurface, processor, (next) => {
+        connected = true;
+        setSurface(next);
+        setOnline(true);
+        setStatus("");
+      }, () => {
+        connected = false;
+        setOnline(false);
+        setTake(undefined);
+        setStatus(`Reconectando con ${name}…`);
+      }, route ? new URLSearchParams({voice_route: route}) : undefined);
+    }
+    let unfollow = followView("");
+    function openRoute(route: string) {
+      unfollow();
       connected = false;
       setOnline(false);
-      setTake(undefined);
-      setStatus(`Reconectando con ${name}…`);
-    });
+      setSurface(undefined);
+      setVoiceRoute(route);
+      setStatus(route ? "Abriendo conexión…" : "Abriendo Weaver…");
+      unfollow = followView(route);
+    }
     return () => {
       lifetime.abort();
       unfollow();
@@ -355,7 +386,7 @@ function Lab() {
       {mainSurface === "harmocap" && surface && online && <HarMoCAPPreview surface={surface} />}
       {mainSurface === "harmocap" && surface && online && <PreparedTakeReview surface={surface} selection={take} clear={clearTake} />}
       {mainSurface === "harmocap" && surface && online && <HarMoCAPUpload surface={surface} />}
-      {mainSurface === "weaver" && surface && online && <PresetFiles surface={surface} />}
+      {mainSurface === "weaver" && !voiceRoute && surface && online && <PresetFiles surface={surface} />}
       <section aria-label={`Controles de ${name}`} aria-busy={pending} inert={pending || !online}>
         {surface && <LabSurfaceView surface={surface} />}
       </section>

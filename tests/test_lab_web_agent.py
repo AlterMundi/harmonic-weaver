@@ -106,6 +106,28 @@ class AgentTests(unittest.TestCase):
                     a.dispatch(request)
             connect.assert_not_called()
 
+    def test_weaver_route_read_remains_on_the_fixed_projection_port(self):
+        request = {'op': 'projection-read', 'service': 'weaver', 'voiceRoute': 'zone-1-gain.31'}
+        with patch.object(a, 'HTTPConnection') as connect:
+            for invalid in (
+                {**request, 'service': 'router'},
+                {**request, 'service': 'shaper'},
+                {**request, 'session': 'a' * 16},
+                {**request, 'voiceRoute': 'zone-1-gain.32'},
+                {**request, 'voiceRoute': 'route&host=other'},
+                {**request, 'op': 'projection-action',
+                 'envelope': {'version': '1.0', 'action': {'surfaceId': 'weaver'}}},
+            ):
+                with self.assertRaises(ValueError):
+                    a.project(invalid)
+            connect.assert_not_called()
+            connect.return_value.getresponse.return_value = types.SimpleNamespace(
+                status=200, read=lambda _: b'[]', getheader=lambda *_: "application/json")
+            self.assertEqual(a.project(request)['status'], 200)
+            connect.assert_called_once_with('127.0.0.1', a.SERVICES['body'][0], timeout=6)
+            connect.return_value.request.assert_called_once_with(
+                'GET', '/api/a2ui/weaver?voice_route=zone-1-gain.31', None, {})
+
     def test_projection_stream_rejects_explicit_address_and_unknown_surface(self):
         with patch.object(a, 'HTTPConnection') as connect:
             for request in (

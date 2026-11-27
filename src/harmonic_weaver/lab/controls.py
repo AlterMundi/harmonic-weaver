@@ -149,6 +149,90 @@ class CreateVoiceRoute(RevisionTarget):
     source: str = Field(min_length=1, max_length=100)
 
 
+class VoiceRouteSettings(Contract):
+    voice: int = Field(ge=1, le=32)
+    target: VoiceParameter
+    mix: Literal["sum", "mean", "max", "product"]
+    clamp_min: Number
+    clamp_max: Number
+    smoothing_s: Number
+    missing: Literal["silence", "zero"]
+
+
+class VoiceRouteTerm(Contract):
+    source: str = Field(min_length=1, max_length=100)
+    weight: Number
+    offset: Number
+    exponent: Number
+    deadband: Number
+    absolute: bool
+
+
+class EditVoiceRoute(RevisionTarget):
+    action: Literal["editVoiceRoute"] = "editVoiceRoute"
+    route_id: Identifier
+    settings: VoiceRouteSettings
+
+
+class EditVoiceRouteTerm(RevisionTarget):
+    action: Literal["editVoiceRouteTerm"] = "editVoiceRouteTerm"
+    route_id: Identifier
+    index: int = Field(ge=0, le=31)
+    term: VoiceRouteTerm
+
+
+class AppendVoiceRouteTerm(RevisionTarget):
+    action: Literal["appendVoiceRouteTerm"] = "appendVoiceRouteTerm"
+    route_id: Identifier
+    source: str = Field(min_length=1, max_length=100)
+
+
+class RemoveVoiceRouteTerm(RevisionTarget):
+    action: Literal["removeVoiceRouteTerm"] = "removeVoiceRouteTerm"
+    route_id: Identifier
+    index: int = Field(ge=0, le=31)
+
+
+def route_term(source, **settings):
+    unit = signal_catalog().get(source)
+    if unit is None:
+        raise ValueError("Elegí una señal del catálogo de Weaver.")
+    return MappingTerm(source=source, input_unit=unit, **settings).model_dump()
+
+
+def edit_voice_route(document, command):
+    routes = document["routes"]
+    route_index = next((i for i, route in enumerate(routes) if route["id"] == command.route_id), None)
+    if route_index is None:
+        raise RevisionConflict("Ese ruteo ya no está en el preset activo.")
+    route = routes[route_index]
+    if isinstance(command, SetVoiceRoute):
+        route["enabled"] = command.enabled
+        return
+    if isinstance(command, EditVoiceRoute):
+        route.update(command.settings.model_dump())
+        return
+    terms = route["terms"]
+    if isinstance(command, AppendVoiceRouteTerm):
+        terms.append(route_term(command.source))
+        return
+    index = command.index
+    if index >= len(terms):
+        raise RevisionConflict("Esa entrada ya no está en la conexión.")
+    if isinstance(command, EditVoiceRouteTerm):
+        terms[index] = route_term(**command.term.model_dump())
+        return
+    if len(terms) == 1:
+        raise ValueError("La conexión necesita al menos una entrada.")
+    prefix = ["routes", str(route_index), "terms"]
+    for macro in document["macros"]:
+        for target in macro["targets"]:
+            parts = target["path"].split(".")
+            if parts[:3] == prefix and len(parts) > 3 and parts[3].isdecimal() and int(parts[3]) >= index:
+                raise ValueError("Un macro usa esta entrada o una de las siguientes. Ajustalo antes de quitarla.")
+    del terms[index]
+
+
 class ApplyMacro(RevisionTarget):
     action: Literal["applyMacro"] = "applyMacro"
     macro_id: Identifier
@@ -359,7 +443,8 @@ class CaptureBodyPose(RevisionTarget):
     target: MarkObservation
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetVoiceTimbre | SetOutputGain | SetShaperOutput | SetPerformanceControl |
-                    SetPauseBehavior | SetMovementResponse | SetZoneResponse | SetBodyVolume | SetAlgorithmSection | SetVoiceRoute | CreateVoiceRoute | ApplyMacro | History |
+                    SetPauseBehavior | SetMovementResponse | SetZoneResponse | SetBodyVolume | SetAlgorithmSection | SetVoiceRoute | CreateVoiceRoute | EditVoiceRoute | EditVoiceRouteTerm |
+                    AppendVoiceRouteTerm | RemoveVoiceRouteTerm | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
                     StartCapture | StopCapture | RecoverTake | PrepareTakePreview | CancelTakeExport | SelectPreparedTake | SaveTakeProfile |
@@ -594,18 +679,13 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         document["response"].update(command.settings.model_dump())
     elif isinstance(command, SetZoneResponse):
         document["response"]["zones"][command.zone - 1] = command.settings.model_dump()
-    elif isinstance(command, SetVoiceRoute):
-        route = next((route for route in document["routes"] if route["id"] == command.route_id), None)
-        if route is None:
-            raise RevisionConflict("Ese ruteo ya no está en el preset activo.")
-        route["enabled"] = command.enabled
+    elif isinstance(command, (SetVoiceRoute, EditVoiceRoute, EditVoiceRouteTerm,
+                              AppendVoiceRouteTerm, RemoveVoiceRouteTerm)):
+        edit_voice_route(document, command)
     elif isinstance(command, CreateVoiceRoute):
-        unit = signal_catalog().get(command.source)
-        if unit is None:
-            raise ValueError("Elegí una señal del catálogo de Weaver.")
         lower, upper = {"gain": (0, 1), "phase_deg": (-180, 180)}.get(command.target, (-1, 1))
         route = Route(id=f"voice-route-{uuid4().hex}", voice=command.voice, target=command.target,
-                      terms=[MappingTerm(source=command.source, input_unit=unit)], enabled=False,
+                      terms=[route_term(command.source)], enabled=False,
                       clamp_min=lower, clamp_max=upper)
         document["routes"].append(route.model_dump())
     elif isinstance(command, SetBodyVolume):

@@ -283,7 +283,11 @@ async function sendProjection(req,res,u,surface,kind){
  const session=u.searchParams.getAll('session');
  if(session.length&&(surface!=='router'||session.length!==1||!(/^[0-9a-f]{16}$/).test(session[0])))
   return json(res,422,{message:'La sesión de Ruteos no es válida.'});
- const binding=session.length?{session:session[0]}:{};
+ const voiceRoute=u.searchParams.getAll('voice_route');
+ if(voiceRoute.length&&(surface!=='weaver'||req.method!=='GET'||voiceRoute.length!==1||
+    !/^[a-z0-9][a-z0-9_-]{0,79}(?:\.(?:[0-9]|[12][0-9]|3[01]))?$/.test(voiceRoute[0])))
+  return json(res,422,{message:'Elegí una conexión válida de Weaver.'});
+ const binding=session.length?{session:session[0]}:voiceRoute.length?{voiceRoute:voiceRoute[0]}:{};
  if(kind==='/events')return streamProjection(res,h,surface,binding);
  const write=req.method==='POST';
  if(write&&surface==='guitar')
@@ -304,7 +308,7 @@ async function sendProjection(req,res,u,surface,kind){
    const entry=projectionReads.get(key);
    if(entry)entry.invalidated=true;
   }
- }else if(surface==='router'){
+ }else if(surface==='router'||voiceRoute.length){
   result=await invoke(h,{op,service:surface,...binding});
  }else{
   let entry=projectionReads.get(key);

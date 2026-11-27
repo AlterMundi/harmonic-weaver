@@ -30,8 +30,10 @@ export function follow(
   receiver: ReturnType<typeof processor>,
   onSurface: (surface: LabSurface) => void,
   onDisconnected: () => void,
+  query?: URLSearchParams,
 ) {
   const url = new URL(a2uiBase + id + "/live", location.href);
+  if (query) url.search = query.toString();
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   let socket: WebSocket;
   let timer: ReturnType<typeof setTimeout> | undefined;

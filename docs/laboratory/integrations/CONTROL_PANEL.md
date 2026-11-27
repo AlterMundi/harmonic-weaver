@@ -219,8 +219,23 @@ active writer were rejected. A maximal fixture of 32 voices with long
 Unicode names and 128 connections with 32 terms each produced a
 219,218-byte initial projection. The selected workstation returned no
 network route over SSH, so this change and its live audio acceptance are
-pending. Existing connection editing, including mixes and transforms,
-still uses the full local preset editor.
+pending.
+
+**Editar conexión** opens the route's destination, mix, limits, smoothing
+and missing-signal behavior. An individual input can select a signal and
+edit its weight, offset, exponent, deadband and absolute-value transform.
+The route editor can append inputs or remove one while keeping at least
+one. Removal is refused when it would change the positional target of a
+preset macro. Whole-route removal remains in the full preset editor.
+
+The existing Weaver read route accepts a bounded `voice_route` selector
+for a connection or an input. The gateway forwards it only on Weaver reads
+to the fixed agent. Selection belongs to each viewer and stays outside the
+preset. The existing typed actions confirm writes against the active
+session and revision. A separate web visit and the native Three.js
+worktable observed mix and transform changes in both directions through
+the Lab. The receiving release needs the matched Lab web bundle, gateway,
+agent and Holodeck client. These checks used no physical devices.
 
 ## HarMoCAP capture and export profiles
 

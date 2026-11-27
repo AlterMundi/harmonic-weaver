@@ -50,9 +50,15 @@ def router_target(session=None):
 
 
 def projection_receiver(request, surface, timeout, *, action=None):
+    if 'session' in request and 'voiceRoute' in request:
+        raise ValueError('La vista pertenece a otro instrumento')
     session = request.get('session')
     if 'session' in request and (surface != 'router' or not router_session(session)):
         raise ValueError('Sesión de ruteos inválida')
+    route = request.get('voiceRoute')
+    if 'voiceRoute' in request and (surface != 'weaver' or action is not None or not isinstance(route, str)
+            or re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,79}(?:\.(?:[0-9]|[12][0-9]|3[01]))?', route) is None):
+        raise ValueError('Conexión de Weaver inválida')
     if surface == 'router':
         if action is not None:
             context = action.get('context')
@@ -66,12 +72,12 @@ def projection_receiver(request, surface, timeout, *, action=None):
         port, identity, _ = target
         return HTTPConnection('127.0.0.1', port, timeout=timeout), '?session=' + identity
     port = {'spatializer': 5051, 'guitar': SERVICES['guitar'][0]}.get(surface, SERVICES['body'][0])
-    return HTTPConnection('127.0.0.1', port, timeout=timeout), ''
+    return HTTPConnection('127.0.0.1', port, timeout=timeout), '?voice_route=' + route if route else ''
 
 
 def stream_projection(request):
     surface = request.get('service')
-    if (set(request) - {'session'} != {'op', 'service'} or not isinstance(surface, str)
+    if (set(request) - {'session', 'voiceRoute'} != {'op', 'service'} or not isinstance(surface, str)
             or surface not in PROJECTION_SURFACES):
         raise ValueError('Superficie del laboratorio no admitida')
     connection, query = projection_receiver(request, surface, 12)
@@ -219,7 +225,7 @@ def project(request, *, timeout=6):
     surface = request.get('service')
     write = operation == 'projection-action'
     fields = {'op', 'service', 'envelope'} if write else {'op', 'service'}
-    if set(request) - {'session'} != fields or not isinstance(surface, str) or surface not in PROJECTION_SURFACES:
+    if set(request) - {'session', 'voiceRoute'} != fields or not isinstance(surface, str) or surface not in PROJECTION_SURFACES:
         raise ValueError('Superficie del laboratorio no admitida')
     if write and surface == 'guitar':
         return {'status': 403, 'payload': {'message': 'Usá el controlador local para operar la guitarra.'}}

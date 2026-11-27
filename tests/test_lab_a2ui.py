@@ -1392,3 +1392,62 @@ def test_voice_routes_create_inactive_then_activate_through_shared_preset(tmp_pa
             ] + [{**added, "enabled": True}]}
             owned = store.configuration()[2].routes
             assert next(route for route in owned if route.voice == 1 and route.target == "gain").id == added["id"]
+
+
+def test_voice_route_editor_tracks_native_revisions_without_moving_peer_selection(tmp_path):
+    from harmonic_weaver.lab.contracts import Macro, MacroTarget, Preset
+
+    route_id = "zone-1-gain"
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        main = "/api/a2ui/weaver"
+        scoped = f"{main}?voice_route={route_id}"
+        first = client.get(scoped).json()[0]["createSurface"]
+        revision = first["dataModel"]["revision"]
+        assert first["dataModel"]["mix"] == ["sum"]
+        assert client.get(main).json()[0]["createSurface"]["dataModel"]["routeSelection"] == []
+        assert client.get(f"{main}?voice_route={route_id}.32").status_code == 422
+
+        settings = {"routeId": route_id, "voice": ["1"], "parameter": ["gain"], "mix": ["mean"],
+                    "missing": ["zero"], "clamp_min": 0, "clamp_max": 1, "smoothing_s": .1}
+        response = action(client, "editVoiceRoute", "apply_voice_route", revision, **settings)
+        assert response.status_code == 200, response.text
+        revision = data(response)["revision"]
+        assert action(client, "editVoiceRoute", "apply_voice_route", revision,
+                      **{**settings, "clamp_max": 5}).status_code == 422
+        assert action(client, "appendVoiceRouteTerm", "append_voice_route_term", revision,
+                      routeId=route_id, source=["unknown"]).status_code == 422
+        added = action(client, "appendVoiceRouteTerm", "append_voice_route_term", revision,
+                       routeId=route_id, source=["global.speed"])
+        assert added.status_code == 200, added.text
+        revision = data(added)["revision"]
+
+        with client.websocket_connect(f"ws://127.0.0.1{main}/live?voice_route={route_id}.1") as peer:
+            term = peer.receive_json()[0]["createSurface"]["dataModel"]
+            assert term["source"] == ["global.speed"]
+            change = {"routeId": route_id, "index": 1, "source": ["zone.1.angular_velocity"], "weight": .25,
+                      "offset": .2, "exponent": 2, "deadband": .1, "absolute": True}
+            assert action(client, "editVoiceRouteTerm", "apply_voice_route_term", revision - 1,
+                          **change).status_code == 409
+            updated = action(client, "editVoiceRouteTerm", "apply_voice_route_term", revision, **change)
+            assert updated.status_code == 200, updated.text
+            readback = peer.receive_json()
+            update = readback[0]["updateDataModel"]
+            assert update["path"] == "/"
+            assert update["value"]["weight"] == .25
+            assert update["value"]["revision"] == revision + 1
+        revision = data(updated)["revision"]
+        assert client.get("/api/state").json()["preset"]["routes"][0]["terms"][1] == {
+            "source": "zone.1.angular_velocity", "input_unit": "deg/s", "weight": .25,
+            "offset": .2, "exponent": 2, "deadband": .1, "absolute": True,
+        }
+        document = Preset.model_validate(client.get("/api/state").json()["preset"])
+        document.macros = [Macro(id="term-weight", label="Weight", targets=[
+            MacroTarget(path="routes.0.terms.1.weight", minimum=0, maximum=1),
+        ])]
+        store = client.app.state.session_store
+        store.edit(document, revision)
+        protected = action(client, "removeVoiceRouteTerm", "remove_voice_route_term", revision + 1,
+                           routeId=route_id, index=0)
+        assert protected.status_code == 422
+        assert client.get(scoped).json()[0]["createSurface"]["dataModel"]["mix"] == ["mean"]
+        assert client.get(main).json()[0]["createSurface"]["dataModel"]["routeSelection"] == []
