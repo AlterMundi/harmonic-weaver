@@ -392,7 +392,8 @@ def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
         store.close()
 
 
-def test_harmocap_prepares_only_staged_video_and_leaves_source_unselected(tmp_path, monkeypatch):
+@pytest.mark.parametrize("browser_staged", [False, True])
+def test_harmocap_prepares_only_staged_video_and_leaves_source_unselected(tmp_path, monkeypatch, browser_staged):
     from harmonic_weaver.lab.contracts import PerceptionSettings
     from harmonic_weaver.lab.media import VideoLibrary
     from harmonic_weaver.lab.runtime import LaboratoryRuntime
@@ -408,7 +409,9 @@ def test_harmocap_prepares_only_staged_video_and_leaves_source_unselected(tmp_pa
     settings = PerceptionSettings(checkpoint=str(model))
     inbox = tmp_path / "video-inbox"
     inbox.mkdir()
-    video = inbox / "guitar test.mp4"
+    source_dir = inbox / "browser" if browser_staged else inbox
+    source_dir.mkdir(exist_ok=True)
+    video = source_dir / "guitar test.mp4"
     video.write_bytes(b"first")
     (inbox / "elsewhere.mp4").symlink_to(model)
     (inbox / "notes.txt").write_text("Private")

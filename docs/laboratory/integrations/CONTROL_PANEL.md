@@ -213,8 +213,11 @@ holds up to eight files or 512 MiB total. Originals remain available to
 the tracking library. Archive or remove unused originals from
 `video-inbox/browser` only after checking that saved videos no longer
 refer to them. Upload merely stages a file. The typed preparation and
-selection actions are separate. An isolated receiving test and Chromium
-covered the path. Adoption by the running body service remains pending.
+selection actions are separate. Chromium on the isolated Legion receiver
+staged a generated clip, prepared it with a synthetic worker, selected it
+paused and received the original bytes through the existing range preview
+route. The preview accepts only the current verified generation inside the
+opt-in inbox. Adoption by the running body service remains pending.
 
 The receiver must confirm the HarMoCAP projection independently from Weaver.
 The native link on that panel opens `?mode=a2ui&surface=harmocap` on the selected

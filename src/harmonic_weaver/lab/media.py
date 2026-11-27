@@ -423,7 +423,7 @@ class VideoLibrary:
                 return None
             inbox = self.data_dir.resolve() / "video-inbox"
             mime = PREVIEW_MIME.get(job.path.suffix.lower())
-            if not mime or inbox.is_symlink() or job.path.parent != inbox:
+            if not mime or inbox.is_symlink() or job.path.parent not in (inbox, self.browser_inbox()):
                 return None
             try:
                 info = job.path.lstat()
