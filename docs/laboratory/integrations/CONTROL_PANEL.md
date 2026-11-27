@@ -186,6 +186,14 @@ The protected service denied the temporary CompAII reader under the
 existing paired-human audience. The installed room, paired-human HTTPS
 stream and model asset loading remain to be qualified.
 
+The same Legion readback found the existing checkout at `f627f34`.
+Its tracked launch and desktop changes include the `view=instrumento`
+entry and recovery of the operator's PipeWire runtime. The candidate
+incorporates both. The installed local launcher also mentions a separate
+headless router on port 8767. Its expected `scripts/router-session.py`
+was absent from that checkout. Resolve the router's maintained entry
+point and actual interface before treating it as a receiving instrument.
+
 Close the event stream when the visitor leaves the station. The gateway
 releases the corresponding SSH process when its HTTP client disconnects.
 Each receiver stream lasts up to five minutes and sends a heartbeat during

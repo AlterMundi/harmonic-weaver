@@ -48,7 +48,18 @@ def component_ready(port, title):
     except Exception:return False
 
 
+def desktop_audio_environment():
+    """Recover the operator's own PipeWire runtime under the restricted writer."""
+    runtime = Path('/run/user') / str(os.getuid())
+    try:
+        if runtime.stat().st_uid == os.getuid() and (runtime / 'pipewire-0').is_socket():
+            os.environ.setdefault('XDG_RUNTIME_DIR', str(runtime))
+    except OSError:
+        pass
+
+
 def ensure_component(kind):
+    desktop_audio_environment()
     if kind=='audio':
         return ensure_lab_session(5050,'harmonic-lab',['--no-guitar-controller'],60,
                                   lambda:component_ready(5050,'Spatializer'))
