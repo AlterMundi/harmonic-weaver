@@ -263,7 +263,14 @@ interface was already up. This launch leaves the guitar controller and
 the body laboratory untouched. When the existing audio profile has no
 compatible input or output, the station reports the failure and offers a
 manual retry. Starting the projection does not select a signal source or
-activate recording. The updated receiver candidate requires the same
+activate recording. With the candidate standalone adapter, Capa natural
+can load or stop a staged WAV and set its level explicitly. It uses up to
+64 entries in the selected Spatializer checkout's `assets/nature-samples`
+library, with regular WAVs up to 96 MiB. Missing files leave the rest of the
+station available. The launcher supplies the fixed directory, and the
+A2UI action carries an opaque selection and the last observed layer
+identity. The engine owns the loaded sample and confirms the result. The
+updated receiver candidate requires the same
 confirmed core controls in health and the surface. When an existing
 projection temporarily loses its OSC engine, a retry waits briefly for
 that adapter to recover and reuses it. A failure leaves the legacy

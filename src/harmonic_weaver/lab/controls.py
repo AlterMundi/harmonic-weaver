@@ -5,7 +5,7 @@ import math
 
 from pydantic import Field
 
-from ..drivers.spatializer import SPATIALIZER_CONTROLS
+from ..drivers.spatializer import NATURE_PATH, SPATIALIZER_CONTROLS, nature_revision
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Identifier, Number, Preset
 from .store import RevisionConflict, SessionStore
 
@@ -339,7 +339,13 @@ class SpatializerChange(Contract):
     target: Number
 
 
-def spatializer_controls(dump, *, writable):
+class SpatializerNature(Contract):
+    stream: str = Field(min_length=1, max_length=128)
+    expected: str = Field(pattern=r"^[a-f0-9]{64}$")
+    sample: list[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = Field(max_length=1)
+
+
+def spatializer_controls(dump, *, writable, samples=None):
     values = dump["values"] if dump else {}
     observed = {
         control: value for control, (address, _, _) in SPATIALIZER_CONTROLS.items()
@@ -347,9 +353,18 @@ def spatializer_controls(dump, *, writable):
         and (not control.startswith("solo") or value in (0, 1))
     }
     confirmed = "master" in observed and "mix" in observed
+    sample_path = values.get(NATURE_PATH)
+    layer = None
+    if confirmed and isinstance(sample_path, str):
+        choices = samples or {}
+        layer = {"revision": nature_revision(sample_path), "active": bool(sample_path),
+                 "selected": next((key for key, path in choices.items() if str(path) == sample_path), None),
+                 "choices": [{"id":key,"label":" ".join(path.stem.split())[:100] or "Muestra"}
+                             for key, path in sorted(choices.items(), key=lambda item: item[1].name.casefold())]}
     return {
         "confirmed": confirmed,
         "writable": confirmed and writable,
         "stream": dump["stream_id"] if confirmed else None,
         "controls": observed if confirmed else {},
+        "nature": layer,
     }

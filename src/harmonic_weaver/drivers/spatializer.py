@@ -1,8 +1,13 @@
 """Contract-gated OSC state and bounded controls for the existing Spatializer."""
 from __future__ import annotations
 
+from hashlib import sha256
+from itertools import islice
 import math
+import os
+from pathlib import Path
 import socket
+import stat
 from threading import Lock
 import time
 from typing import Any
@@ -10,7 +15,9 @@ from typing import Any
 from harmonic_weaver.contract_codec import decode_bundle, encode_message
 
 SPATIALIZER_CONTRACT_ID = "eaad56d9081d01c4a63646e0055b37b7"
+NATURE_PATH = "/beacon/nature/load"
 SPATIALIZER_CONTROLS = {
+    "nature": ("/beacon/nature/gain", 0., 1.),
     "master": ("/beacon/master", 0., 2.),
     "mix": ("/beacon/mix", 0., 1.),
     **{f"{name}{band}": (f"/beacon/{name}/{band}", lower, upper)
@@ -19,6 +26,38 @@ SPATIALIZER_CONTROLS = {
             ("q", .01, 2., 12), ("solo", 0., 1., 13)
         ) for band in range(1, count + 1)},
 }
+
+
+def nature_revision(path: str) -> str:
+    return sha256(path.encode()).hexdigest()
+
+
+class NatureSamples:
+    """Expose only WAVs staged in the configured instrument sample library."""
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def entries(self) -> dict[str, Path]:
+        if self.root.is_symlink():
+            return {}
+        samples = {}
+        try:
+            with os.scandir(self.root) as files:
+                for item in islice(files, 64):
+                    if item.name.startswith(".") or Path(item.name).suffix.lower() != ".wav":
+                        continue
+                    try:
+                        info = item.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 96 * 1024**2:
+                        continue
+                    identity = (item.name, info.st_ino, info.st_dev, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                    samples[sha256(repr(identity).encode()).hexdigest()] = Path(item.path).resolve()
+        except OSError:
+            return {}
+        return samples
 
 
 class BeaconStateChanged(ValueError):
@@ -209,6 +248,33 @@ class BeaconStateReader:
             if not isinstance(observed, (float, int)) or not math.isclose(observed, target, rel_tol=0, abs_tol=1e-6):
                 raise TimeoutError("Spatializer did not confirm the requested value")
             return after
+
+    def select_nature(self, *, stream: str, expected: str, sample: Path | None):
+        target = str(sample) if sample is not None else ""
+        with self._lock:
+            before = self._refresh()
+            if before is None:
+                raise TimeoutError("Spatializer is unavailable")
+            current = before["values"].get(NATURE_PATH)
+            if before["stream_id"] != stream or not isinstance(current, str) or nature_revision(current) != expected:
+                raise BeaconStateChanged
+            if current == target:
+                return before
+            address, args = (NATURE_PATH, [target]) if target else ("/beacon/nature/stop", [])
+            self._socket.send(encode_message(address, args))
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline:
+                after = self._refresh()
+                if after is not None:
+                    if after["stream_id"] != stream:
+                        raise BeaconStateChanged
+                    observed = after["values"].get(NATURE_PATH)
+                    if observed == target:
+                        return after
+                    if observed != current:
+                        raise BeaconStateChanged
+                time.sleep(.15)
+            raise TimeoutError("Spatializer did not confirm the layer")
 
     def close(self):
         with self._lock:

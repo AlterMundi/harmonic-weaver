@@ -727,6 +727,104 @@ def test_spatializer_band_writes_require_opt_in_and_osc_readback(tmp_path, stand
                           (band_solo, [1.0]), (band_solo, [0.0])]
 
 
+def test_nature_layer_is_confirmed_and_private(tmp_path):
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from harmonic_weaver.contract_codec import decode_bundle, encode_bundle, encode_message
+    from harmonic_weaver.drivers.spatializer import NATURE_PATH, SPATIALIZER_CONTRACT_ID
+    from harmonic_weaver.lab.spatializer_app import create_spatializer_app
+
+    sample = tmp_path / "pond.wav"
+    sample.write_bytes(b"test fixture")
+    (tmp_path / "elsewhere.wav").symlink_to(sample)
+    writes = []
+    done = Event()
+    contract = SPATIALIZER_CONTRACT_ID
+    gain = "/beacon/nature/gain"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as engine, ThreadPoolExecutor(1) as worker:
+        engine.bind(("127.0.0.1", 0))
+        engine.settimeout(.1)
+
+        def instrument():
+            values = {"/beacon/master": .75, "/beacon/mix": .5, gain: 0., NATURE_PATH: ""}
+            sequence = 1
+            pending = None
+            while not done.is_set():
+                try:
+                    packet, peer = engine.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                [(operation, args)] = decode_bundle(packet)
+                if operation == "/beacon/hello/request":
+                    engine.sendto(encode_message("/beacon/hello",
+                        ["beacon-spatial", "stream", "1.0.0", "test", contract, sequence]), peer)
+                elif operation == "/beacon/state":
+                    assert args == [contract]
+                    engine.sendto(encode_bundle([
+                        encode_message("/beacon/state/begin", ["stream", sequence, contract]),
+                        *(encode_message(field, [value]) for field, value in values.items()),
+                        encode_message("/beacon/state/end", ["stream", sequence]),
+                    ]), peer)
+                    if pending is not None:
+                        values[NATURE_PATH], pending = pending, None
+                        sequence += 1
+                else:
+                    writes.append((operation, args))
+                    if operation == NATURE_PATH:
+                        pending = args[0]
+                    elif operation == "/beacon/nature/stop":
+                        values[NATURE_PATH] = ""
+                    elif operation == gain:
+                        values[gain] = args[0]
+                    else:
+                        raise AssertionError(operation)
+                    sequence += 1
+
+        observe = worker.submit(instrument)
+        port = engine.getsockname()[1]
+        domain = "/api/lab/spatializer"
+        projection = "/api/a2ui/spatializer"
+        try:
+            with TestClient(create_spatializer_app(port, writable=False), base_url="http://127.0.0.1") as client:
+                layer = client.get(domain + "/controls").json()["nature"]
+                assert client.post(domain + "/nature", json={
+                    "stream": "stream", "expected": layer["revision"], "sample": [],
+                }).status_code == 403
+            with TestClient(create_spatializer_app(port, writable=True, sample_root=tmp_path),
+                            base_url="http://127.0.0.1") as client:
+                state = client.get(domain + "/controls").json()
+                choices = state["nature"]["choices"]
+                assert [item["label"] for item in choices] == ["pond"]
+                assert str(tmp_path) not in str(state)
+                choice = choices[0]["id"]
+                command = {"stream": "stream", "expected": state["nature"]["revision"], "sample": [choice]}
+                with client.websocket_connect("ws://127.0.0.1" + projection + "/live") as peer:
+                    peer.receive_json()
+                    assert client.post(domain + "/nature", json={**command, "sample":[str(sample)]}).status_code == 422
+                    assert client.post(domain + "/nature", json={**command, "sample":["f" * 64]}).status_code == 409
+                    response = client.post(projection + "/actions", json={"version": "1.0", "action": {
+                        "name": "setSpatializerNature", "surfaceId": "spatializer", "sourceComponentId": "apply_nature_sample",
+                        "timestamp": "2026-11-27T00:00:00Z", "context": command}})
+                    assert response.status_code == 200
+                    assert response.json()["createSurface"]["dataModel"]["sample"] == [choice]
+                    assert str(tmp_path) not in response.text
+                    assert "Capa natural activa" in str(peer.receive_json())
+                    assert client.post(domain + "/nature", json={**command, "sample":[]}).status_code == 409
+                    changed = client.post(domain + "/controls", json={
+                        "control":"nature","stream":"stream","expected":0.,"target":.25,
+                    })
+                    assert changed.status_code == 200 and changed.json()["controls"]["nature"] == .25
+                    layer = changed.json()["nature"]
+                    stopped = client.post(domain + "/nature", json={**command,"expected":layer["revision"],"sample":[]})
+                    assert stopped.status_code == 200 and not stopped.json()["nature"]["active"]
+        finally:
+            done.set()
+        observe.result()
+    assert writes == [(NATURE_PATH, [str(sample)]), (gain, [.25]), ("/beacon/nature/stop", [])]
+
+
 def test_spatializer_health_requires_the_controls_projected_as_ready(monkeypatch):
     from harmonic_weaver.lab import spatializer_app
 

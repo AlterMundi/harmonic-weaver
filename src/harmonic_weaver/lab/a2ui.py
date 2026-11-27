@@ -13,7 +13,7 @@ from .controls import (
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
     ApplySavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl,
-    SpatializerChange, apply_control, controls_state, spatializer_controls,
+    SpatializerChange, SpatializerNature, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
 
@@ -204,11 +204,11 @@ class FaceEnvelope(Contract):
 
 
 class SpatializerAction(Contract):
-    name: Literal["setSpatializerControl"]
+    name: Literal["setSpatializerControl", "setSpatializerNature"]
     surfaceId: Literal["spatializer"]
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
-    context: SpatializerChange
+    context: SpatializerChange | SpatializerNature
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -910,10 +910,31 @@ def spatializer_surface(state):
             {"id": "master_label", "component": "Text", "text": path("masterLabel")},
             {"id": "mix_label", "component": "Text", "text": path("mixLabel")},
         ])
+    nature = state["nature"]
+    if nature is not None:
+        data["natureLabel"] = "Capa natural activa" if nature["active"] else "Capa natural detenida"
+        children.append("nature_status")
+        components.append({"id": "nature_status", "component": "Text", "text": path("natureLabel")})
     if state["writable"]:
         data["stream"] = state["stream"]
         data["controls"] = {}
-        groups = {"gains": [], "position": [], "filters": [], "solo": []}
+        groups = {"gains": [], "position": [], "filters": [], "solo": [], "sample": []}
+        if nature is not None:
+            data["natureRevision"] = nature["revision"]
+            if nature["choices"]:
+                data["sample"] = [nature["selected"]] if nature["selected"] else []
+                groups["sample"].extend(["nature_sample", "apply_nature_sample"])
+                components.extend([
+                    {"id": "nature_sample", "component": "ChoicePicker", "label": "Muestra natural",
+                     "variant": "mutuallyExclusive", "value": path("sample"),
+                     "options": [{"label": item["label"], "value": item["id"]} for item in nature["choices"]]},
+                    *button("apply_nature_sample", "Cargar muestra", "setSpatializerNature", revision=False,
+                            stream=path("stream"), expected=path("natureRevision"), sample=path("sample")),
+                ])
+            if nature["active"]:
+                groups["sample"].append("stop_nature_sample")
+                components.extend(button("stop_nature_sample", "Detener muestra", "setSpatializerNature", revision=False,
+                                         stream=path("stream"), expected=path("natureRevision"), sample=[]))
         for control, value in values.items():
             _, low, high = SPATIALIZER_CONTROLS[control]
             if not low-1e-6 <= value <= high+1e-6:
@@ -938,6 +959,7 @@ def spatializer_surface(state):
             label, group, divisions = {
                 "master": ("Volumen del espacializador", None, 100),
                 "mix": ("Mezcla espacial", None, 100),
+                "nature": ("Nivel de la capa natural", "sample", 100),
                 "gain": (f"Ganancia · banda {band}", "gains", 20),
                 "az": (f"Azimut · banda {band} (°)", "position", 1),
                 "dist": (f"Distancia · banda {band}", "position", 10),
@@ -956,7 +978,7 @@ def spatializer_surface(state):
             ])
         tabs = []
         for group, title in (("gains", "Ganancias"), ("position", "Posición"),
-                             ("filters", "Filtros"), ("solo", "Solo")):
+                             ("filters", "Filtros"), ("solo", "Solo"), ("sample", "Capa natural")):
             if groups[group]:
                 tabs.append({"title": title, "child": group})
                 components.append({"id": group, "component": "Column", "children": groups[group]})
@@ -967,12 +989,16 @@ def spatializer_surface(state):
     return data, components
 
 
-def spatializer_router(spatializer: BeaconStateReader | None, local_request, spatializer_write=False):
+def spatializer_router(spatializer: BeaconStateReader | None, local_request, spatializer_write=False, *, nature_samples=None):
     endpoints = APIRouter()
     native = APIRouter()
 
+    def controls(dump):
+        return spatializer_controls(dump, writable=spatializer_write,
+                                    samples=nature_samples.entries() if nature_samples is not None else None)
+
     def spatializer_state():
-        return spatializer_controls(spatializer.read() if spatializer else None, writable=spatializer_write)
+        return controls(spatializer.read() if spatializer else None)
 
     def change_spatializer(command: SpatializerChange):
         if not spatializer_write or spatializer is None:
@@ -986,7 +1012,7 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
             raise HTTPException(409, "Ese control cambió en otra interfaz.") from exc
         except OSError as exc:
             raise HTTPException(503, "Spatializer no confirmó el cambio.") from exc
-        return spatializer_controls(dump, writable=True)
+        return controls(dump)
 
     @native.get("/api/lab/spatializer/controls")
     def read_spatializer_domain():
@@ -996,15 +1022,38 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
     def write_spatializer_domain(command: SpatializerChange):
         return change_spatializer(command)
 
+    @native.post("/api/lab/spatializer/nature")
+    def write_nature(command: SpatializerNature):
+        if not spatializer_write or spatializer is None:
+            raise HTTPException(403, "Este laboratorio accede a Spatializer en modo lectura.")
+        selected = None
+        if command.sample:
+            samples = nature_samples.entries() if nature_samples is not None else {}
+            selected = samples.get(command.sample[0])
+            if selected is None:
+                raise HTTPException(409, "La muestra ya no está disponible.")
+        try:
+            dump = spatializer.select_nature(stream=command.stream, expected=command.expected, sample=selected)
+        except BeaconStateChanged as exc:
+            raise HTTPException(409, "La capa natural cambió en otra interfaz.") from exc
+        except OSError as exc:
+            raise HTTPException(503, "Spatializer no confirmó el cambio de muestra.") from exc
+        return controls(dump)
+
     def read_spatializer_surface():
         return spatializer_surface(spatializer_state())
 
     @endpoints.post("/spatializer/actions")
     def write_spatializer(envelope: SpatializerEnvelope):
         action = envelope.action
-        if action.sourceComponentId != f"apply_{action.context.control}":
-            raise ValueError("El control no pertenece al espacializador.")
-        return initial_message("spatializer", *spatializer_surface(change_spatializer(action.context)))
+        command = action.context
+        if action.name == "setSpatializerNature" and isinstance(command, SpatializerNature):
+            if action.sourceComponentId == ("apply_nature_sample" if command.sample else "stop_nature_sample"):
+                return initial_message("spatializer", *spatializer_surface(write_nature(command)))
+        elif action.name == "setSpatializerControl" and isinstance(command, SpatializerChange):
+            if action.sourceComponentId == f"apply_{command.control}":
+                return initial_message("spatializer", *spatializer_surface(change_spatializer(command)))
+        raise ValueError("El control no pertenece al espacializador.")
 
     @endpoints.get("/spatializer")
     def read_spatializer():

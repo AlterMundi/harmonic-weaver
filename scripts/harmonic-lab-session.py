@@ -88,7 +88,9 @@ class Stack:
             if not python.is_file():
                 raise RuntimeError('Falta el entorno de la proyección de Spatializer')
             env = dict(os.environ, PYTHONPATH=str(ROOT/'src'), PYTHONDONTWRITEBYTECODE='1')
-            self.start('projection', [str(python), '-m', 'harmonic_weaver.lab.spatializer_app', '--write'], ROOT, env)
+            samples = self.args.spatializer_dir / 'assets' / 'nature-samples'
+            self.start('projection', [str(python), '-m', 'harmonic_weaver.lab.spatializer_app', '--write',
+                                      '--samples', str(samples)], ROOT, env)
             self.wait_ready('projection', lambda: alive('http://127.0.0.1:5051/health'), 12)
             self.record('ready')
             self.wait_for_end()

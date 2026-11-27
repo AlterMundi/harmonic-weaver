@@ -2,16 +2,17 @@
 import argparse
 from contextlib import asynccontextmanager
 import os
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from ..drivers.spatializer import BeaconStateReader
+from ..drivers.spatializer import BeaconStateReader, NatureSamples
 from .a2ui import local_request, spatializer_router
 from .controls import spatializer_controls
 
 
-def create_spatializer_app(osc_port: int, *, writable: bool = False) -> FastAPI:
+def create_spatializer_app(osc_port: int, *, writable: bool = False, sample_root: Path | None = None) -> FastAPI:
     reader = BeaconStateReader(osc_port)
 
     @asynccontextmanager
@@ -39,7 +40,8 @@ def create_spatializer_app(osc_port: int, *, writable: bool = False) -> FastAPI:
         ready = spatializer_controls(reader.read(), writable=writable)["confirmed"]
         return JSONResponse({"surface": "spatializer", "ready": ready}, status_code=200 if ready else 503)
 
-    app.include_router(spatializer_router(reader, local_request, writable))
+    samples = NatureSamples(sample_root) if sample_root is not None else None
+    app.include_router(spatializer_router(reader, local_request, writable, nature_samples=samples))
     return app
 
 
@@ -50,8 +52,9 @@ def main():
     parser.add_argument("--port", type=int, default=5051)
     parser.add_argument("--osc-port", type=int, default=os.environ.get("BEACON_OSC_PORT", "57120"))
     parser.add_argument("--write", action="store_true", help="Enable confirmed Spatializer controls")
+    parser.add_argument("--samples", type=Path, help="Use the Spatializer workstation sample library")
     args = parser.parse_args()
-    uvicorn.run(create_spatializer_app(args.osc_port, writable=args.write),
+    uvicorn.run(create_spatializer_app(args.osc_port, writable=args.write, sample_root=args.samples),
                 host="127.0.0.1", port=args.port, log_level="warning")
 
 

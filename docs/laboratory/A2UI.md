@@ -322,7 +322,14 @@ requires its separately selected fixture.
   bands. It uses the same confirmed engine stream and per-band stale-value
   check as the sliders. The native control and A2UI action accept binary
   values and project the confirmed value to all subscribers. This addition
-  was verified against a loopback OSC fixture and awaits receiving deployment. Protocol tests verified a loopback datagram, stale-value
+  was verified against a loopback OSC fixture and awaits receiving deployment.
+  The same candidate adds the Spatializer's natural sample layer. Confirmed
+  volume changes use the OSC control contract. The standalone adapter lists
+  regular WAVs from the Spatializer's existing sample library and sends a
+  selection or stop with the observed engine stream and layer identity.
+  It waits for asynchronous engine confirmation and returns no host path.
+  The loopback fixture confirmed load, cross-view status, gain, stale
+  selection refusal and stop. No real sample was played for qualification. Protocol tests verified a loopback datagram, stale-value
   refusal and readback projected to another subscriber. In
   Chromium, band 6 moved from 0.249 to 0.248 and the second view read the
   confirmed value from the OSC fixture. The real receiver result is
