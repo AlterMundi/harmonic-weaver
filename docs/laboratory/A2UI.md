@@ -348,7 +348,14 @@ requires its separately selected fixture.
   and the production PCM kernel. Muting one voice changed PCM, left the
   other targets identical and kept the mix sounding offline. Live Shaper
   acknowledgement and applied-block revisions are available as separate
-  fields. Listening and real hardware output remain unverified.
+  fields. The Shaper table and web projection also show the actual output
+  and let the operator select a device, requested sample rate and block size
+  with the source paused and capture stopped. The typed command checks the
+  current session, source revision, audio engine and output revision.
+  JACK can report an effective rate different from the requested rate.
+  Output settings apply to this session and the next launch reads the
+  workstation profile. Listening and changes to a real output remain
+  unverified.
 - **Rostro:** shares the opted-in instrument's reference frequency between
   projections and direct clients, independently from body synthesis. A
   browser trial uses its local captured frequency until completion. The
@@ -445,7 +452,7 @@ specialized capture and research workflows.
 | --- | --- | --- |
 | Weaver | Weaver table and Lab web projection apply, copy, update and download versioned presets and import new preset files. | Verify a live change across the room and web on the same active session and audit remaining performance controls. |
 | HarMoCAP | The native table and Lab web projection include named and indexed host cameras, prepared take review, download and verified copies to confirmed destinations. Local ingestion and paused source preview require an opted-in inbox. | Verify positive playback and download through the live protected relay with the receiving operator. Verify delivery to the selected Drive account and qualify optional cameras and recording. |
-| Shaper | Shaper table and Lab web projection | Verify that a change in the shared Lab is observed by Shaper and both projections on the receiving workstation. |
+| Shaper | Shaper table and Lab web projection share mix and output controls. | Verify a live change and listening on the selected physical output with the receiving operator. |
 | Rostro | Shared tuning in Weaver's table and web projection. Local A2UI controls run the camera and trial lifecycle in the participant's reader. | Qualify a live visit with camera hardware and a participant. Continue coverage of instrument settings and local forms. |
 | Spatializer | Spatializer table and Lab web projection | Finish remaining operator functions and verify the selected real engine and device configuration. |
 | H.B. Guitar | Guitar table and controller web projection | Qualify the paired-human room visit and the physically authorized local controller actions. |

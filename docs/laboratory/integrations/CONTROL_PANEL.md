@@ -92,6 +92,16 @@ and mark actions did not start a device. All 20 Lab A2UI tests passed.
 Real camera and participant acceptance remain pending. The previous body
 source is retained under `body-weaver-marks.rollback.previous`.
 
+Legion installed the Shaper output controls in body patch `162010d9c28d`.
+The body returned ready with the same saved preset, JACK profile and output
+settings. A stale session action returned 409. The protected gateway delivered
+the new controls in desktop and narrow Chromium fixtures with no audio writes.
+In a separate Legion process with a simulated audio device, the native table
+made one typed write to choose the output, 96 kHz requested and 256 samples.
+The web reader received the updated buffer and confirmed 48 kHz effective.
+The Lab suite passed 21 tests. No physical output was switched. The previous
+body source is retained under `body-shaper-output.rollback.previous`.
+
 The performance controls were exercised in the Holodeck renderer and
 native web projection against a disposable Weaver Lab. The intensity
 macro changed the shared master setting, and a change to transient mix
