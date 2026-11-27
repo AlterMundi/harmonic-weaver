@@ -13,7 +13,7 @@ from .controls import (
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
     ApplySavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl,
-    SpatializerChange, SpatializerNature, apply_control, controls_state, spatializer_controls,
+    SpatializerChange, SpatializerNature, SpatializerPreset, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
 
@@ -204,11 +204,11 @@ class FaceEnvelope(Contract):
 
 
 class SpatializerAction(Contract):
-    name: Literal["setSpatializerControl", "setSpatializerNature"]
+    name: Literal["setSpatializerControl", "setSpatializerNature", "setSpatializerPreset"]
     surfaceId: Literal["spatializer"]
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
-    context: SpatializerChange | SpatializerNature
+    context: SpatializerChange | SpatializerNature | SpatializerPreset
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -219,12 +219,12 @@ class SpatializerEnvelope(Contract):
     action: SpatializerAction
 
 
-def button(component_id, label, operation=None, *, revision=True, **context):
+def button(component_id, label, event_name=None, *, revision=True, **context):
     if revision:
         context = {"sessionId": path("sessionId"), "revision": path("revision"), **context}
     return [
         {"id": component_id, "component": "Button", "child": f"{component_id}_label",
-         "action": {"event": {"name": operation or OPERATIONS[component_id],
+         "action": {"event": {"name": event_name or OPERATIONS[component_id],
                               "context": context}}},
         {"id": f"{component_id}_label", "component": "Text", "text": label},
     ]
@@ -918,7 +918,26 @@ def spatializer_surface(state):
     if state["writable"]:
         data["stream"] = state["stream"]
         data["controls"] = {}
-        groups = {"gains": [], "position": [], "filters": [], "solo": [], "sample": []}
+        groups = {"gains": [], "position": [], "filters": [], "solo": [], "sample": [], "presets": []}
+        presets = state.get("presets")
+        if presets is not None:
+            data.update(presetSequence=state["sequence"], presetChoice=[], presetName="")
+            binding = {"stream": path("stream"), "sequence": path("presetSequence")}
+            if presets:
+                groups["presets"].extend(["preset_choice", "apply_spatial_preset"])
+                components.extend([
+                    {"id": "preset_choice", "component": "ChoicePicker", "label": "Preset",
+                     "variant": "mutuallyExclusive", "value": path("presetChoice"), "options": presets},
+                    *button("apply_spatial_preset", "Aplicar preset", "setSpatializerPreset", revision=False,
+                            operation="apply", selection=path("presetChoice"), **binding),
+                ])
+            groups["presets"].extend(["preset_name", "save_spatial_preset"])
+            components.extend([
+                {"id": "preset_name", "component": "TextField", "label": "Nombre de la copia",
+                 "variant": "shortText", "value": path("presetName")},
+                *button("save_spatial_preset", "Guardar copia de esta mezcla", "setSpatializerPreset", revision=False,
+                         operation="save", name=path("presetName"), **binding),
+            ])
         if nature is not None:
             data["natureRevision"] = nature["revision"]
             if nature["choices"]:
@@ -978,7 +997,7 @@ def spatializer_surface(state):
             ])
         tabs = []
         for group, title in (("gains", "Ganancias"), ("position", "Posición"),
-                             ("filters", "Filtros"), ("solo", "Solo"), ("sample", "Capa natural")):
+                             ("filters", "Filtros"), ("solo", "Solo"), ("sample", "Capa natural"), ("presets", "Presets")):
             if groups[group]:
                 tabs.append({"title": title, "child": group})
                 components.append({"id": group, "component": "Column", "children": groups[group]})
@@ -989,13 +1008,16 @@ def spatializer_surface(state):
     return data, components
 
 
-def spatializer_router(spatializer: BeaconStateReader | None, local_request, spatializer_write=False, *, nature_samples=None):
+def spatializer_router(spatializer: BeaconStateReader | None, local_request, spatializer_write=False, *, nature_samples=None, presets=None):
     endpoints = APIRouter()
     native = APIRouter()
 
     def controls(dump):
-        return spatializer_controls(dump, writable=spatializer_write,
-                                    samples=nature_samples.entries() if nature_samples is not None else None)
+        projected = spatializer_controls(dump, writable=spatializer_write,
+                                         samples=nature_samples.entries() if nature_samples is not None else None)
+        if projected["writable"] and presets is not None:
+            projected["presets"] = presets.choices()
+        return projected
 
     def spatializer_state():
         return controls(spatializer.read() if spatializer else None)
@@ -1040,6 +1062,29 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
             raise HTTPException(503, "Spatializer no confirmó el cambio de muestra.") from exc
         return controls(dump)
 
+    @native.post("/api/lab/spatializer/presets")
+    def operate_spatializer_preset(command: SpatializerPreset):
+        if not spatializer_write or spatializer is None or presets is None:
+            raise HTTPException(403, "La biblioteca de presets no está disponible en esta estación.")
+        try:
+            if command.operation == "apply":
+                if not command.selection or command.name:
+                    raise ValueError("Elegí el preset que querés aplicar.")
+                targets = presets.load(command.selection[0])
+                dump = spatializer.confirmed_mix(command.stream, command.sequence, targets)
+            else:
+                if not command.name or command.selection:
+                    raise ValueError("Elegí un nombre para la copia.")
+                dump = spatializer.confirmed_mix(command.stream, command.sequence)
+                presets.save(command.name, dump)
+        except BeaconStateChanged as exc:
+            message = ("El preset, la mezcla o su versión cambió. Consultá el estado y volvé a elegir."
+                       if command.operation == "apply" else "Cambió la mezcla o ya existe un preset con ese nombre.")
+            raise HTTPException(409, message) from exc
+        except OSError as exc:
+            raise HTTPException(503, "No se pudo confirmar la operación del preset.") from exc
+        return controls(dump)
+
     def read_spatializer_surface():
         return spatializer_surface(spatializer_state())
 
@@ -1050,6 +1095,9 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
         if action.name == "setSpatializerNature" and isinstance(command, SpatializerNature):
             if action.sourceComponentId == ("apply_nature_sample" if command.sample else "stop_nature_sample"):
                 return initial_message("spatializer", *spatializer_surface(write_nature(command)))
+        elif action.name == "setSpatializerPreset" and isinstance(command, SpatializerPreset):
+            if action.sourceComponentId == f"{command.operation}_spatial_preset":
+                return initial_message("spatializer", *spatializer_surface(operate_spatializer_preset(command)))
         elif action.name == "setSpatializerControl" and isinstance(command, SpatializerChange):
             if action.sourceComponentId == f"apply_{command.control}":
                 return initial_message("spatializer", *spatializer_surface(change_spatializer(command)))

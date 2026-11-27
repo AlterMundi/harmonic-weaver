@@ -825,10 +825,95 @@ def test_nature_layer_is_confirmed_and_private(tmp_path):
     assert writes == [(NATURE_PATH, [str(sample)]), (gain, [.25]), ("/beacon/nature/stop", [])]
 
 
+def test_spatializer_presets_use_the_confirmed_mix_and_existing_disk_library(tmp_path):
+    import json
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from harmonic_weaver.contract_codec import decode_bundle, encode_bundle, encode_message
+    from harmonic_weaver.drivers.spatializer import SPATIALIZER_CONTRACT_ID
+    from harmonic_weaver.lab.spatializer_app import create_spatializer_app
+    from harmonic_weaver.lab.spatializer_presets import MIX_FIELDS, saved_mix
+
+    contract = SPATIALIZER_CONTRACT_ID
+    values = {address: 0 if key.startswith("solo") else .5 for key, (address, _, _) in MIX_FIELDS.items()}
+    document = saved_mix({"values": values})
+    document["master"] = 1.1
+    document["bands"][5]["q"] = None  # Legacy save, preserve the active filter width.
+    document["sensor_mappings"] = {"private_mapping": True}
+    preset = tmp_path / "Original.json"
+    preset.write_text(json.dumps(document))
+    original = preset.read_bytes()
+    done = Event()
+    writes = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as engine, ThreadPoolExecutor(1) as worker:
+        engine.bind(("127.0.0.1", 0))
+        engine.settimeout(.1)
+
+        def instrument():
+            sequence = 1
+            while not done.is_set():
+                try:
+                    packet, peer = engine.recvfrom(8192)
+                except socket.timeout:
+                    continue
+                commands = decode_bundle(packet)
+                message, _ = commands[0]
+                if message == "/beacon/hello/request":
+                    engine.sendto(encode_message("/beacon/hello",
+                        ["beacon-spatial", "stream", "1.0.0", "test", contract, sequence]), peer)
+                elif message == "/beacon/state":
+                    engine.sendto(encode_bundle([
+                        encode_message("/beacon/state/begin", ["stream", sequence, contract]),
+                        *(encode_message(field, [value]) for field, value in values.items()),
+                        encode_message("/beacon/state/end", ["stream", sequence]),
+                    ]), peer)
+                else:
+                    writes.append(commands)
+                    for address, (value,) in commands:
+                        assert address in values
+                        values[address] = value
+                        sequence += 1
+
+        observe = worker.submit(instrument)
+        port = engine.getsockname()[1]
+        projection = "/api/a2ui/spatializer"
+        domain = "/api/lab/spatializer"
+        try:
+            with TestClient(create_spatializer_app(port, writable=True, preset_dir=tmp_path),
+                            base_url="http://127.0.0.1") as client:
+                state = client.get(domain + "/controls").json()
+                selected = state["presets"][0]["value"]
+                command = {"operation":"apply","stream":"stream","sequence":1,"selection":[selected]}
+                assert "private_mapping" not in str(state)
+                preset.write_bytes(original + b" ")
+                assert client.post(domain + "/presets", json=command).status_code == 409
+                preset.write_bytes(original)
+                response = client.post(projection + "/actions", json={"version":"1.0","action":{
+                    "name":"setSpatializerPreset","surfaceId":"spatializer","sourceComponentId":"apply_spatial_preset",
+                    "timestamp":"2026-11-27T00:00:00Z","context":command}})
+                assert response.status_code == 200
+                model = response.json()["createSurface"]["dataModel"]
+                assert model["master"] == pytest.approx(1.1) and model["controls"]["q6"]["observed"] == .5
+                assert client.post(domain + "/presets", json=command).status_code == 409
+                save = {"operation":"save","stream":"stream","sequence":model["presetSequence"],"name":"Copia de ensayo"}
+                assert client.post(domain + "/presets", json=save).status_code == 200
+                saved = json.loads((tmp_path / "Copia de ensayo.json").read_bytes())
+                assert saved["master"] == pytest.approx(1.1) and saved["bands"][5]["q"] == .5
+                assert client.post(domain + "/presets", json=save).status_code == 409
+                assert preset.read_bytes() == original and "sensor_mappings" not in saved
+        finally:
+            done.set()
+        observe.result()
+    assert len(writes) == 1
+    assert "/beacon/q/6" not in dict(writes[0])
+
+
 def test_spatializer_health_requires_the_controls_projected_as_ready(monkeypatch):
     from harmonic_weaver.lab import spatializer_app
 
-    dump = {"stream_id": "engine", "values": {"/beacon/master": 1.0}}
+    dump = {"stream_id": "engine", "state_seq": 1, "values": {"/beacon/master": 1.0}}
     monkeypatch.setattr(spatializer_app.BeaconStateReader, "read", lambda _: dump)
     with TestClient(spatializer_app.create_spatializer_app(57120), base_url="http://127.0.0.1") as client:
         assert client.get("/health").status_code == 503

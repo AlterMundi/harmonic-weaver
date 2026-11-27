@@ -270,7 +270,15 @@ library, with regular WAVs up to 96 MiB. Missing files leave the rest of the
 station available. The launcher supplies the fixed directory, and the
 A2UI action carries an opaque selection and the last observed layer
 identity. The engine owns the loaded sample and confirms the result. The
-updated receiver candidate requires the same
+standalone adapter also reads the existing `configs` preset library.
+It binds a preset selection to its exact on-disk bytes and the engine
+stream and sequence. Apply sends one validated OSC bundle and requires
+readback of all requested controls. A historic preset with an invalid
+or missing filter width leaves that band at its current engine width.
+Save writes a new compatible JSON file from the confirmed engine mix.
+Existing files and their sensor mappings are preserved. This tab
+operates on the spatial mix. Local sensor mapping stays in the existing
+local interface. The updated receiver candidate requires the same
 confirmed core controls in health and the surface. When an existing
 projection temporarily loses its OSC engine, a retry waits briefly for
 that adapter to recover and reuses it. A failure leaves the legacy

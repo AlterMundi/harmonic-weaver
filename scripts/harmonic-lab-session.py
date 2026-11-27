@@ -90,7 +90,7 @@ class Stack:
             env = dict(os.environ, PYTHONPATH=str(ROOT/'src'), PYTHONDONTWRITEBYTECODE='1')
             samples = self.args.spatializer_dir / 'assets' / 'nature-samples'
             self.start('projection', [str(python), '-m', 'harmonic_weaver.lab.spatializer_app', '--write',
-                                      '--samples', str(samples)], ROOT, env)
+                                      '--samples', str(samples), '--presets', str(self.args.spatializer_dir / 'configs')], ROOT, env)
             self.wait_ready('projection', lambda: alive('http://127.0.0.1:5051/health'), 12)
             self.record('ready')
             self.wait_for_end()

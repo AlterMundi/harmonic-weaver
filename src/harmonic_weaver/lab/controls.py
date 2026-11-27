@@ -345,6 +345,14 @@ class SpatializerNature(Contract):
     sample: list[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = Field(max_length=1)
 
 
+class SpatializerPreset(Contract):
+    stream: str = Field(min_length=1, max_length=128)
+    sequence: int = Field(ge=0)
+    operation: Literal["apply", "save"]
+    selection: list[Annotated[str, Field(pattern=r"^[a-f0-9]{64}/[a-f0-9]{64}$")]] = Field(default_factory=list, max_length=1)
+    name: str = Field(default="", max_length=64)
+
+
 def spatializer_controls(dump, *, writable, samples=None):
     values = dump["values"] if dump else {}
     observed = {
@@ -365,6 +373,7 @@ def spatializer_controls(dump, *, writable, samples=None):
         "confirmed": confirmed,
         "writable": confirmed and writable,
         "stream": dump["stream_id"] if confirmed else None,
+        "sequence": dump["state_seq"] if confirmed else None,
         "controls": observed if confirmed else {},
         "nature": layer,
     }

@@ -329,7 +329,11 @@ requires its separately selected fixture.
   selection or stop with the observed engine stream and layer identity.
   It waits for asynchronous engine confirmation and returns no host path.
   The loopback fixture confirmed load, cross-view status, gain, stale
-  selection refusal and stop. No real sample was played for qualification. Protocol tests verified a loopback datagram, stale-value
+  selection refusal and stop. No real sample was played for qualification.
+  The candidate adds Spatializer mix presets from the existing on-host
+  JSON files, with byte-version and engine-sequence checks. The OSC
+  fixture confirms one bundle, exact readback, preservation of legacy
+  filter widths and new-file-only saving from the current engine state. Protocol tests verified a loopback datagram, stale-value
   refusal and readback projected to another subscriber. In
   Chromium, band 6 moved from 0.249 to 0.248 and the second view read the
   confirmed value from the OSC fixture. The real receiver result is

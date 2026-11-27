@@ -12,7 +12,7 @@ from threading import Lock
 import time
 from typing import Any
 
-from harmonic_weaver.contract_codec import decode_bundle, encode_message
+from harmonic_weaver.contract_codec import decode_bundle, encode_bundle, encode_message
 
 SPATIALIZER_CONTRACT_ID = "eaad56d9081d01c4a63646e0055b37b7"
 NATURE_PATH = "/beacon/nature/load"
@@ -247,6 +247,29 @@ class BeaconStateReader:
             observed = after["values"].get(address) if after and after["stream_id"] == stream else None
             if not isinstance(observed, (float, int)) or not math.isclose(observed, target, rel_tol=0, abs_tol=1e-6):
                 raise TimeoutError("Spatializer did not confirm the requested value")
+            return after
+
+    def confirmed_mix(self, stream, sequence, targets=None):
+        """Read (or apply) the mix observed by the requesting projection."""
+        with self._lock:
+            before = self._refresh()
+            if before is None:
+                raise TimeoutError("Spatializer is unavailable")
+            if before["stream_id"] != stream or before["state_seq"] != sequence:
+                raise BeaconStateChanged
+            if targets is None:
+                return before
+            addresses = {SPATIALIZER_CONTROLS[key][0]: value for key, value in targets.items()}
+            if not addresses.keys() <= before["values"].keys():
+                raise ValueError("El motor no confirma todos los controles de este preset.")
+            self._socket.send(encode_bundle([encode_message(address, [value]) for address, value in addresses.items()]))
+            after = self._refresh()
+            if after is None or after["stream_id"] != stream:
+                raise TimeoutError("Spatializer did not confirm the mix")
+            if any(not isinstance(after["values"].get(address), (float, int))
+                   or not math.isclose(after["values"][address], value, rel_tol=0, abs_tol=1e-5)
+                   for address, value in addresses.items()):
+                raise TimeoutError("Spatializer only partly confirmed the mix")
             return after
 
     def select_nature(self, *, stream: str, expected: str, sample: Path | None):
