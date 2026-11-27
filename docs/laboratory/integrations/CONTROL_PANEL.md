@@ -524,8 +524,8 @@ that condition rather than inventing success or opening a closed port.
 ## Source, deployment and recovery
 
 The pending Legion receiver candidate is the Weaver branch at
-`405ae943a33b`. The retained receiving archive starts with `dcf066e86a76`.
-It carries the 17 changed receiver source files and the fixed agent.
+`ee6587bc17cc`. The retained receiving archive starts with `067d79e9df21`.
+It carries the 18 changed receiver source files and the fixed agent.
 The offline read-only receiver check verifies the candidate hashes and
 distinguishes baseline files, already-current files and local
 divergence, including on a partially updated checkout. Its controlled
@@ -1141,6 +1141,16 @@ router from Weaver's table via **Abrir Ruteos**. The table reuses the same
 protected panel and makes availability depend on the selected workstation.
 The saved Legion profile still disables it. The remaining editor operations
 use the native Stage editor.
+
+**Quitar ruta seleccionada** in the A2UI candidate uses the existing
+Stage delete operation for an inactive scene. The selected identity
+includes the scene and route versions. Stage checks the observed session,
+revision and route version when it commits. An isolated Chromium trial
+removed one draft route in Three.js and the protected web projection
+reflected it on the same stream. The receiving tests rejected a stale
+selection and an active-scene target. The active route, activation
+generation and output were preserved. The control is in the pending
+Legion package.
 
 The installed route authoring update on Legion used the existing HarMoCAP,
 MIDI, ECG, Beacon Spatializer and Shaper declarations in a disposable
