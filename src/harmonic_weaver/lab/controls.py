@@ -142,6 +142,17 @@ class SetVoiceRoute(RevisionTarget):
     enabled: bool
 
 
+class ReplaceActiveVoiceRoute(RevisionTarget):
+    action: Literal["replaceActiveVoiceRoute"] = "replaceActiveVoiceRoute"
+    route_id: Identifier
+    replaced_id: Identifier
+
+
+class RemoveVoiceRoute(RevisionTarget):
+    action: Literal["removeVoiceRoute"] = "removeVoiceRoute"
+    route_id: Identifier
+
+
 class CreateVoiceRoute(RevisionTarget):
     action: Literal["createVoiceRoute"] = "createVoiceRoute"
     voice: int = Field(ge=1, le=32)
@@ -200,6 +211,30 @@ def route_term(source, **settings):
     return MappingTerm(source=source, input_unit=unit, **settings).model_dump()
 
 
+def route_macro_targets(document):
+    count = len(document["routes"])
+    for macro in document["macros"]:
+        for target in macro["targets"]:
+            parts = target["path"].split(".")
+            if len(parts) < 3 or parts[0] != "routes":
+                continue
+            index = int(parts[1])
+            yield target, parts, index if index >= 0 else count + index
+
+
+def remove_voice_route(document, route_index):
+    remaining = len(document["routes"]) - 1
+    for target, parts, index in route_macro_targets(document):
+        if index == route_index:
+            raise ValueError("Un macro usa esta conexión. Ajustalo antes de quitarla.")
+        new_index = index - int(index > route_index)
+        original = int(parts[1])
+        if (original if original >= 0 else remaining + original) != new_index:
+            parts[1] = str(new_index)
+            target["path"] = ".".join(parts)
+    del document["routes"][route_index]
+
+
 def edit_voice_route(document, command):
     routes = document["routes"]
     route_index = next((i for i, route in enumerate(routes) if route["id"] == command.route_id), None)
@@ -208,6 +243,17 @@ def edit_voice_route(document, command):
     route = routes[route_index]
     if isinstance(command, SetVoiceRoute):
         route["enabled"] = command.enabled
+        return
+    if isinstance(command, ReplaceActiveVoiceRoute):
+        previous = next((item for item in routes if item["id"] == command.replaced_id), None)
+        if (route["enabled"] or previous is None or not previous["enabled"]
+                or (previous["voice"], previous["target"]) != (route["voice"], route["target"])):
+            raise RevisionConflict("Cambió la conexión activa de este parámetro.")
+        previous["enabled"] = False
+        route["enabled"] = True
+        return
+    if isinstance(command, RemoveVoiceRoute):
+        remove_voice_route(document, route_index)
         return
     if isinstance(command, EditVoiceRoute):
         route.update(command.settings.model_dump())
@@ -224,12 +270,11 @@ def edit_voice_route(document, command):
         return
     if len(terms) == 1:
         raise ValueError("La conexión necesita al menos una entrada.")
-    prefix = ["routes", str(route_index), "terms"]
-    for macro in document["macros"]:
-        for target in macro["targets"]:
-            parts = target["path"].split(".")
-            if parts[:3] == prefix and len(parts) > 3 and parts[3].isdecimal() and int(parts[3]) >= index:
-                raise ValueError("Un macro usa esta entrada o una de las siguientes. Ajustalo antes de quitarla.")
+    for _, parts, owner in route_macro_targets(document):
+        if owner == route_index and parts[2] == "terms":
+            term_index = int(parts[3])
+            if term_index < 0 or term_index >= index:
+                raise ValueError("Un macro usa una entrada que cambiaría al quitar esta. Ajustalo antes.")
     del terms[index]
 
 
@@ -443,7 +488,8 @@ class CaptureBodyPose(RevisionTarget):
     target: MarkObservation
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetVoiceTimbre | SetOutputGain | SetShaperOutput | SetPerformanceControl |
-                    SetPauseBehavior | SetMovementResponse | SetZoneResponse | SetBodyVolume | SetAlgorithmSection | SetVoiceRoute | CreateVoiceRoute | EditVoiceRoute | EditVoiceRouteTerm |
+                    SetPauseBehavior | SetMovementResponse | SetZoneResponse | SetBodyVolume | SetAlgorithmSection | SetVoiceRoute | CreateVoiceRoute | ReplaceActiveVoiceRoute | RemoveVoiceRoute |
+                    EditVoiceRoute | EditVoiceRouteTerm |
                     AppendVoiceRouteTerm | RemoveVoiceRouteTerm | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
@@ -679,8 +725,8 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         document["response"].update(command.settings.model_dump())
     elif isinstance(command, SetZoneResponse):
         document["response"]["zones"][command.zone - 1] = command.settings.model_dump()
-    elif isinstance(command, (SetVoiceRoute, EditVoiceRoute, EditVoiceRouteTerm,
-                              AppendVoiceRouteTerm, RemoveVoiceRouteTerm)):
+    elif isinstance(command, (SetVoiceRoute, ReplaceActiveVoiceRoute, RemoveVoiceRoute, EditVoiceRoute,
+                              EditVoiceRouteTerm, AppendVoiceRouteTerm, RemoveVoiceRouteTerm)):
         edit_voice_route(document, command)
     elif isinstance(command, CreateVoiceRoute):
         lower, upper = {"gain": (0, 1), "phase_deg": (-180, 180)}.get(command.target, (-1, 1))

@@ -225,8 +225,19 @@ pending.
 and missing-signal behavior. An individual input can select a signal and
 edit its weight, offset, exponent, deadband and absolute-value transform.
 The route editor can append inputs or remove one while keeping at least
-one. Removal is refused when it would change the positional target of a
-preset macro. Whole-route removal remains in the full preset editor.
+one. Removal of an input is refused when it would change the positional
+target of a preset macro. The connection editor also removes an entire
+connection as an undoable preset edit. It refuses removal if a macro
+targets that connection and rebases positional macro paths for connections
+that remain.
+
+When another connection already controls that parameter, the editor names
+the current source and offers **Reemplazar la conexión activa**. This
+checks the exact active connection and commits both activation changes in
+one revision. The prepared router sees a single writer throughout the
+transition. The local website and Three.js worktable observed replacement
+in both directions. Removing a connection from the worktable also updated
+a separate web visit that had the connection open.
 
 The existing Weaver read route accepts a bounded `voice_route` selector
 for a connection or an input. The gateway forwards it only on Weaver reads

@@ -1451,3 +1451,81 @@ def test_voice_route_editor_tracks_native_revisions_without_moving_peer_selectio
         assert protected.status_code == 422
         assert client.get(scoped).json()[0]["createSurface"]["dataModel"]["mix"] == ["mean"]
         assert client.get(main).json()[0]["createSurface"]["dataModel"]["routeSelection"] == []
+
+
+def test_voice_route_replacement_and_removal_preserve_macro_identity_and_history(tmp_path):
+    from harmonic_weaver.lab.contracts import Macro, MacroTarget, Preset
+
+    app = create_app(tmp_path)
+    store = app.state.session_store
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        created = action(client, "createVoiceRoute", "create_voice_route", 0,
+                         voice=["1"], target=["gain"], source=["global.speed"])
+        assert created.status_code == 200
+        revision = data(created)["revision"]
+        original = Preset.model_validate(client.get("/api/state").json()["preset"])
+        added = original.routes[-1].id
+        first, removable, third = (route.id for route in original.routes[:3])
+        original.macros = [
+            Macro(id="first", label="First", targets=[
+                MacroTarget(path=f"routes.-{len(original.routes)}.terms.0.weight", minimum=0, maximum=2),
+            ]),
+            Macro(id="third", label="Third", targets=[
+                MacroTarget(path="routes.2.terms.0.weight", minimum=0, maximum=2),
+            ]),
+        ]
+        store.edit(original, revision)
+        revision += 1
+        main = "/api/a2ui/weaver"
+        route_url = f"{main}?voice_route={added}"
+        components = client.get(route_url).json()[0]["createSurface"]["components"]
+        control = next(node for node in components if node["id"] == "replace_active_voice_route")
+        assert control["action"]["event"]["context"]["replacedId"] == first
+
+        for rev, previous in ((revision - 1, first), (revision, removable), (revision, added)):
+            result = action(client, "replaceActiveVoiceRoute", "replace_active_voice_route", rev,
+                            routeId=added, replacedId=previous)
+            assert result.status_code == 409, result.text
+        switched = action(client, "replaceActiveVoiceRoute", "replace_active_voice_route", revision,
+                          routeId=added, replacedId=first)
+        assert switched.status_code == 200, switched.text
+        assert data(switched)["revision"] == revision + 1
+        revision += 1
+        prepared = store.configuration()[2]
+        assert [route.id for route in prepared.routes if route.voice == 1 and route.target == "gain"] == [added]
+        assert action(client, "removeVoiceRoute", "remove_voice_route", revision, routeId=first).status_code == 422
+        protected = client.get(f"{main}?voice_route={first}").json()[0]["createSurface"]["components"]
+        assert any(node.get("text") == "Un macro usa esta conexión." for node in protected)
+        assert all(node["id"] != "remove_voice_route" for node in protected)
+
+        with client.websocket_connect(f"ws://127.0.0.1{main}/live?voice_route={removable}") as peer:
+            peer.receive_json()
+            removed = action(client, "removeVoiceRoute", "remove_voice_route", revision, routeId=removable)
+            assert removed.status_code == 200, removed.text
+            update = peer.receive_json()
+            components = next(item["updateComponents"]["components"] for item in update if "updateComponents" in item)
+            assert any(node.get("text") == "Esta conexión ya no está en el preset activo." for node in components)
+        routes = store.configuration()[0].routes
+        assert routes[0].id == first
+        assert routes[1].id == third
+        saved = store.configuration()[0]
+        assert [target.path for macro in saved.macros for target in macro.targets] == [
+            "routes.0.terms.0.weight", "routes.1.terms.0.weight",
+        ]
+        revision += 1
+        undo = action(client, "undo", "undo", revision)
+        assert undo.status_code == 200
+        reopened = store.configuration()[0]
+        assert [route.id for route in reopened.routes[:3]] == [first, removable, third]
+        assert [target.path for macro in reopened.macros for target in macro.targets] == [
+            original.macros[0].targets[0].path, original.macros[1].targets[0].path,
+        ]
+        assert [route.id for route in reopened.routes if route.enabled and route.voice == 1 and route.target == "gain"] == [added]
+
+        redone = action(client, "redo", "redo", data(undo)["revision"])
+        assert redone.status_code == 200
+        macro = action(client, "applyMacro", "apply_macro_third", data(redone)["revision"], macroId="third", value=.125)
+        assert macro.status_code == 200
+        result = {route.id: route for route in store.configuration()[0].routes}
+        assert result[third].terms[0].weight == .25
+        assert result[first].terms[0].weight == 1

@@ -19,7 +19,8 @@ from .controls import (
     CopyTakeExport, VerifyTakeCopy,
     ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl, MarkPerformance, MarkObservation,
     CaptureBodyPose, ALGORITHM_FIELDS, AlgorithmSection, SetAlgorithmSection, SetVoiceRoute, CreateVoiceRoute,
-    EditVoiceRoute, EditVoiceRouteTerm, AppendVoiceRouteTerm, RemoveVoiceRouteTerm, VoiceRouteSettings, VoiceRouteTerm,
+    ReplaceActiveVoiceRoute, RemoveVoiceRoute, EditVoiceRoute, EditVoiceRouteTerm, AppendVoiceRouteTerm,
+    RemoveVoiceRouteTerm, VoiceRouteSettings, VoiceRouteTerm, route_macro_targets,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
 )
 from .routing import signal_catalog
@@ -143,6 +144,10 @@ class VoiceRouteEditContext(Contract):
     sessionId: str = Field(min_length=1, max_length=128)
     revision: int = Field(ge=0)
     routeId: Identifier
+
+
+class ReplaceVoiceRouteContext(VoiceRouteEditContext):
+    replacedId: Identifier
 
 
 class EditRouteSettingsContext(VoiceRouteEditContext):
@@ -329,7 +334,7 @@ class Action(Contract):
                   "startCapture", "stopCapture", "recoverTake", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
                   "selectPreparedTake", "saveTakeProfile", "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
                   "setPerformanceControl", "setPauseBehavior", "setMovementResponse", "setZoneResponse",
-                  "setBodyVolume", "setAlgorithmSection", "setVoiceRoute", "createVoiceRoute", "editVoiceRoute", "editVoiceRouteTerm",
+                  "setBodyVolume", "setAlgorithmSection", "setVoiceRoute", "createVoiceRoute", "replaceActiveVoiceRoute", "removeVoiceRoute", "editVoiceRoute", "editVoiceRouteTerm",
                   "appendVoiceRouteTerm", "removeVoiceRouteTerm", "captureBodyPose", "applyMacro", "markPerformance", "setShaperOutput"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
@@ -337,7 +342,8 @@ class Action(Contract):
     context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext |
               PauseBehaviorContext | VoiceTimbreContext | MovementResponseContext | ZoneResponseContext | BodyVolumeContext |
               AlgorithmContext | VoiceRouteContext | CreateVoiceRouteContext | EditRouteSettingsContext |
-              RouteTermAppendContext | RouteTermEditContext | RouteTermTargetContext | MacroContext | MarkPerformanceContext | CaptureBodyPoseContext | ShaperOutputContext |
+              RouteTermAppendContext | RouteTermEditContext | RouteTermTargetContext |
+              ReplaceVoiceRouteContext | VoiceRouteEditContext | MacroContext | MarkPerformanceContext | CaptureBodyPoseContext | ShaperOutputContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | RecoverTakeContext | PrepareTakeContext | CopyExportContext |
@@ -781,7 +787,7 @@ def voice_route_editor(state, selection):
     preset = state["preset"]
     data = {"sessionId": state["session"]["session_id"], "revision": state["session"]["desired_revision"],
             "routeId": route_id}
-    route = next((item for item in preset["routes"] if item["id"] == route_id), None)
+    route_index = next((i for i, item in enumerate(preset["routes"]) if item["id"] == route_id), None)
     nodes = [{"id": "root", "component": "Column", "children": []}]
     children = nodes[0]["children"]
 
@@ -815,10 +821,11 @@ def voice_route_editor(state, selection):
             add(node)
 
     navigate("return_to_weaver", "Volver a Weaver", [])
-    if route is None:
+    if route_index is None:
         title("Esta conexión ya no está en el preset activo.")
         return data, nodes
 
+    route = preset["routes"][route_index]
     route_target = {"routeId": path("routeId")}
     catalog = signal_catalog()
     sources = {signal: f"{voice_route_signal_label(signal, catalog)} ({unit})" for signal, unit in catalog.items()}
@@ -843,6 +850,19 @@ def voice_route_editor(state, selection):
         return data, nodes
 
     title("Editar conexión activa" if route["enabled"] else "Editar conexión inactiva")
+    previous = next((item for item in preset["routes"] if item["enabled"] and not route["enabled"]
+                     and (item["voice"], item["target"]) == (route["voice"], route["target"])), None)
+    if previous is not None:
+        prior_source = voice_route_signal_label(previous["terms"][0]["source"], catalog)
+        add({"id": "current_voice_route", "component": "Text", "text": f"Conexión actual · {prior_source}"})
+        add(*button("replace_active_voice_route", "Reemplazar la conexión activa", "replaceActiveVoiceRoute",
+                    **route_target, replacedId=previous["id"]))
+    else:
+        enabled = route["enabled"]
+        ident = "disable_voice_route" if enabled else "enable_voice_route"
+        label = "Deshabilitar conexión" if enabled else "Habilitar conexión"
+        add(*button(ident, label, "setVoiceRoute", route=[route_id], enabled=not enabled))
+
     choose("voice", "Voz destino", str(route["voice"]), {
         str(voice["id"]): f'{voice["id"]} · {voice["label"]}' for voice in preset["voices"]
     })
@@ -861,6 +881,10 @@ def voice_route_editor(state, selection):
     if len(terms) < 32:
         choose("source", "Nueva señal", None, sources, filterable=True)
         add(*button("append_voice_route_term", "Agregar entrada", "appendVoiceRouteTerm", **route_target, source=path("source")))
+    if any(index == route_index for _, _, index in route_macro_targets(preset)):
+        add({"id": "voice_route_macro", "component": "Text", "text": "Un macro usa esta conexión."})
+    else:
+        add(*button("remove_voice_route", "Quitar conexión del preset", "removeVoiceRoute", **route_target))
     return data, nodes
 
 
@@ -1644,6 +1668,10 @@ def domain_command(action: Action):
                                 target=context.target[0], source=context.source[0])
     if isinstance(context, VoiceRouteEditContext):
         route = dict(**target, revision=context.revision, route_id=context.routeId)
+        if isinstance(context, ReplaceVoiceRouteContext) and pair == ("replaceActiveVoiceRoute", "replace_active_voice_route"):
+            return ReplaceActiveVoiceRoute(**route, replaced_id=context.replacedId)
+        if type(context) is VoiceRouteEditContext and pair == ("removeVoiceRoute", "remove_voice_route"):
+            return RemoveVoiceRoute(**route)
         if isinstance(context, EditRouteSettingsContext) and pair == ("editVoiceRoute", "apply_voice_route"):
             settings = {key: getattr(context, key) for key in ("clamp_min", "clamp_max", "smoothing_s")}
             return EditVoiceRoute(**route, settings=VoiceRouteSettings(
