@@ -152,6 +152,10 @@ camera. The host rejects stale source revisions and changes during recording.
 Opening the table reads availability and starts or reuses the service.
 Camera activation requires a separate action. Preparing new videos and
 fallback by numeric camera index still use the native body lab.
+With a recent observation from the current camera, HarMoCAP selects and
+calibrates a tracked person through the same Lab runtime. Weaver reflects
+the current person and confirmed calibration. Changing camera, losing
+the observation, or changing the calibration invalidates an older action.
 Spatializer uses
 `?service=audio&projection=spatializer`. Only after observing a selected,
 projection-enabled receiver ready, the framed panel sends its same-origin
@@ -286,6 +290,15 @@ transport with an injected device inventory and camera. It made no
 physical camera, microphone or audio requests. Roll back with the
 `receiver.patch` under `a2ui-harmocap-camera`. Real inventory, capture,
 live calibration and physical output require separate receiving evidence.
+
+The subsequent live calibration patch used the installed Legion backend
+and the protected Home transport with synthetic observations. Chromium
+selected the second person and calibrated that person from HarMoCAP.
+The open Weaver station displayed the selection and calibration, and
+the Lab confirmed the current stream and calibrated person. Local tests
+also rejected an expired observation, another camera stream and a
+replayed calibration. The reversible patch is `receiver.patch` under
+`a2ui-harmocap-live-calibration`. No physical camera or recording was used.
 
 The Shaper table followed in Holodeck release `2de3b1a412a0`, with Home
 panel `f5fc2795` and Legion agent `0c563744`. A temporary device-free

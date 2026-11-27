@@ -319,7 +319,7 @@ def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
 def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tmp_path, monkeypatch):
     from contextlib import closing
     from harmonic_weaver.lab.capture import CaptureSession
-    from harmonic_weaver.lab.contracts import PerceptionSettings
+    from harmonic_weaver.lab.contracts import Joint, MotionFrame, Person, PerceptionSettings
     from harmonic_weaver.lab.routing import PreparedRoutes
     from harmonic_weaver.lab.runtime import LaboratoryRuntime
     from harmonic_weaver.lab.store import SessionStore
@@ -340,18 +340,21 @@ def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tm
     class Camera:
         active = {}
         starts = 0
+        frame = None
 
         def start(self, index, settings, *, device_path=None, device_id=None):
             assert device_path == row["_path"]
             self.starts += 1
             self.active = {"status": "warming", "device_id": device_id, "index": index,
+                           "stream_id": f"test-stream-{self.starts}",
                            "rotation_degrees": settings.camera_rotation_degrees, "perception": settings.model_dump()}
 
         def close(self):
             self.active = {}
+            self.frame = None
 
         def latest(self):
-            return None
+            return self.frame
 
         def snapshot(self):
             return self.active.copy()
@@ -370,9 +373,10 @@ def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tm
             return {"shaper": {"applied_revision": -1, "audio_disabled": True}}
 
     camera = Camera()
+    timestamp = 100.0
     settings = PerceptionSettings(checkpoint="/private/fixture.pt")
     with closing(SessionStore(tmp_path, prepare=PreparedRoutes)) as store:
-        runtime = LaboratoryRuntime(store, camera=camera, audio=Silence())
+        runtime = LaboratoryRuntime(store, camera=camera, audio=Silence(), clock=lambda: timestamp)
         app = create_app(tmp_path, store=store, runtime=runtime, perception=settings)
         app.state.camera_devices = Inventory()
         with TestClient(app, base_url="http://127.0.0.1") as client:
@@ -400,6 +404,39 @@ def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tm
             assert send("startHostCamera", "start_camera", current["sourceRevision"], **target).status_code == 200
             assert camera.starts == 1
             assert client.get("/api/state").json()["source"]["camera"]["rotation_degrees"] == 90
+            assert all(c["id"] != "calibrate_live" for c in view()["components"])
+            joints = [Joint(index=i, position=[x, y], confidence=1, state="observed")
+                      for i, x, y in [(5, .2, .3), (6, .4, .3), (11, .2, .7), (12, .4, .7)]]
+            stream = camera.active["stream_id"]
+            camera.frame = MotionFrame(source_id="camera-1", stream_id=stream, sequence=0, source_time_s=0,
+                available_monotonic_s=timestamp, captured_monotonic_s=timestamp, timestamp_origin="synthetic", width=640,
+                height=480, persons=[Person(person_id=person, joints=joints) for person in ["live-a", "live-b"]])
+            camera.active["status"] = "ready"
+            runtime.tick()
+            current = view()["dataModel"]
+            assert current["livePerson"] == ["live-a"]
+            assert send("selectCameraPerson", "apply_live_person", current["sourceRevision"], streamId=stream,
+                        person=["live-b"], previousPersonId="live-a").status_code == 200
+            assert view()["dataModel"]["livePerson"] == ["live-b"]
+            calibration = dict(personId="live-b", previousCalibrationId="")
+            assert send("calibrateCameraPerson", "calibrate_live", current["sourceRevision"], streamId="old",
+                        **calibration).status_code == 409
+            assert send("calibrateCameraPerson", "calibrate_live", current["sourceRevision"], streamId=stream,
+                        **calibration).status_code == 200
+            assert send("calibrateCameraPerson", "calibrate_live", current["sourceRevision"], streamId=stream,
+                        **calibration).status_code == 409
+            native_tracking = client.get("/api/lab/controls").json()["camera_tracking"]
+            assert native_tracking["calibrated"]
+            assert client.get("/api/state").json()["calibration"]["person_id"] == "live-b"
+            weaver = client.get("/api/a2ui/weaver").json()[0]["createSurface"]["dataModel"]
+            assert weaver["liveCalibration"] == "Persona 2 · calibrada"
+            camera.frame = camera.frame.model_copy(update={
+                "captured_monotonic_s": timestamp - 5, "available_monotonic_s": timestamp - 5})
+            runtime.tick()
+            assert all(c["id"] != "calibrate_live" for c in view()["components"])
+            assert send("calibrateCameraPerson", "calibrate_live", current["sourceRevision"], streamId=stream,
+                        personId="live-b", previousCalibrationId=native_tracking["calibration_id"]).status_code == 409
+
             camera.active.update(status="error", error="/private/camera-error")
             assert "No se pudo abrir" in view()["dataModel"]["cameraStatus"]
 

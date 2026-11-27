@@ -244,6 +244,12 @@ requires its separately selected fixture.
   shared source writer, using the same revision and recording lock as the
   native camera controls. The direct start takes `device_id` and `rotation`;
   the direct stop takes only the session and source revision.
+  For a live camera, `selectCameraPerson` and `calibrateCameraPerson`
+  also bind the observed `stream_id` and previous person or calibration.
+  The Lab requires a recent observation from that stream. Calibrating
+  requires visible shoulders and hips. Weaver displays the selected
+  person's calibration status from that same owner. No pose or measured
+  scale is sent in an A2UI document.
   Preparing new videos and manual device indices remain in the native interface.
 - **Shaper:** master and per-voice gain write the existing Weaver preset.
   Per-voice mute and solo and the Shaper output level use the same preset

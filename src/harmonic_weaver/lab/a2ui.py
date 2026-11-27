@@ -11,6 +11,7 @@ from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
 from .controls import (
     CalibrateVideo, History, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StopHostCamera,
+    SelectCameraPerson, CalibrateCameraPerson,
     SpatializerChange, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
@@ -18,7 +19,8 @@ from .store import RevisionConflict, SessionStore
 SURFACE = "weaver"
 ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
-TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "stopHostCamera"}
+TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "stopHostCamera",
+                    "selectCameraPerson", "calibrateCameraPerson"}
 HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", *TRACKING_ACTIONS}
 OPERATIONS = {"apply_master": "setMaster", "apply_output": "setOutputGain", "undo": "undo", "redo": "redo"}
 
@@ -72,15 +74,29 @@ class StartCameraContext(SourceContext):
     rotation: list[Literal["0", "90", "180", "270"]] = Field(min_length=1, max_length=1)
 
 
+class CameraTrackingContext(SourceContext):
+    streamId: str = Field(min_length=1, max_length=128)
+
+
+class SelectCameraContext(CameraTrackingContext):
+    person: list[str] = Field(min_length=1, max_length=1)
+    previousPersonId: str = Field(max_length=128)
+
+
+class CalibrateCameraContext(CameraTrackingContext):
+    personId: str = Field(min_length=1, max_length=128)
+    previousCalibrationId: str = Field(max_length=128)
+
+
 class Action(Contract):
     name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
-                  "startHostCamera", "stopHostCamera"]
+                  "startHostCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
     context: (ActionContext | VideoContext | SeekContext | PersonContext | CalibrationContext |
-              TrackedSourceContext | StartCameraContext | SourceContext)
+              TrackedSourceContext | StartCameraContext | SelectCameraContext | CalibrateCameraContext | SourceContext)
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -279,6 +295,41 @@ def camera_controls(camera, source):
     return data, components
 
 
+def live_tracking_controls(tracking):
+    children = ["live_tracking_status"]
+    section = [
+        {"id": "live_tracking", "component": "Column", "children": children},
+        {"id": "live_tracking_status", "component": "Text",
+         "text": ("Persona calibrada para esta cámara" if tracking["calibrated"] else
+                  "Persona sin calibrar para esta cámara" if tracking["person_ids"] else
+                  "Esperando una persona en el encuadre de la cámara.")},
+    ]
+    data = {"cameraStream": tracking["stream_id"]}
+    people = tracking["person_ids"]
+    if not people:
+        return data, section
+    selected = tracking["person_id"]
+    data["livePerson"] = [selected] if selected in people else []
+    target = {"sessionId": path("sessionId"), "sourceRevision": path("sourceRevision"), "streamId": path("cameraStream")}
+    children.extend(["camera_person", "apply_live_person"])
+    section.extend([
+        {"id": "camera_person", "component": "ChoicePicker", "label": "Persona que guía el instrumento",
+         "variant": "mutuallyExclusive", "value": path("livePerson"),
+         "options": [{"label": f"Persona {index}", "value": person} for index, person in enumerate(people, 1)]},
+        *button("apply_live_person", "Aplicar persona", "selectCameraPerson", revision=False, **target,
+                person=path("livePerson"), previousPersonId=selected or ""),
+    ])
+    if tracking["can_calibrate"]:
+        children.append("calibrate_live")
+        section.extend(button("calibrate_live", "Calibrar persona seleccionada", "calibrateCameraPerson", revision=False,
+                              **target, personId=selected, previousCalibrationId=tracking["calibration_id"] or ""))
+    elif not tracking["calibrated"]:
+        children.append("live_calibration_help")
+        section.append({"id": "live_calibration_help", "component": "Text",
+                        "text": "Para calibrar, poné los hombros y las caderas dentro del encuadre."})
+    return data, section
+
+
 def tracking_surface(state, tracked_sources, camera):
     source = state.get("source") or {}
     job = source.get("job") or {}
@@ -309,6 +360,12 @@ def tracking_surface(state, tracked_sources, camera):
         data.update(camera_data)
         components.extend(section)
         children.append("host_camera")
+    tracking = (state.get("runtime") or {}).get("camera_tracking")
+    if tracking is not None:
+        tracking_data, section = live_tracking_controls(tracking)
+        data.update(tracking_data)
+        components.extend(section)
+        children.append("live_tracking")
     children.append("source_operator")
     components.append({"id": "source_operator", "component": "Text",
                        "text": "Para preparar otro video, abrí el laboratorio corporal del equipo."})
@@ -372,13 +429,21 @@ def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), 
             {"id": "fundamental", "component": "Text", "text": path("fundamental")},
             *mix_controls,
         ]
+    tracking = controls["camera_tracking"]
+    people = tracking["person_ids"] if tracking else []
+    person = tracking["person_id"] if tracking else None
+    data["liveCalibration"] = ""
+    if person in people:
+        state_label = "calibrada" if tracking["calibrated"] else "sin calibrar"
+        data["liveCalibration"] = f"Persona {people.index(person) + 1} · {state_label}"
+    live_children = ["live_calibration"] if data["liveCalibration"] else []
     history = [
         component_id for component_id in ("undo", "redo")
         if controls[f"can_{component_id}"]
     ]
     components = [
         {"id": "root", "component": "Column",
-         "children": ["preset", "fundamental", "master", "actions", "body", "audio",
+         "children": ["preset", "fundamental", "master", "actions", "body", *live_children, "audio",
                       "output_gain", "apply_output", "voice_gains"]},
         {"id": "preset", "component": "Text", "text": path("preset")},
         {"id": "fundamental", "component": "Text", "text": path("fundamental")},
@@ -391,6 +456,8 @@ def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), 
         {"id": "body", "component": "Text", "text": path("body")},
         *mix_controls,
     ]
+    if live_children:
+        components.append({"id": "live_calibration", "component": "Text", "text": path("liveCalibration")})
     if controls["video"] is not None:
         data["video"], video_components = video_control(controls["video"])
         components[0]["children"].append("video_transport")
@@ -414,6 +481,14 @@ def domain_command(action: Action):
         return SelectTrackedSource(**target, source_revision=context.sourceRevision, job_id=context.selectedJob[0])
     if isinstance(context, SourceContext):
         target["source_revision"] = context.sourceRevision
+        pair = action.name, action.sourceComponentId
+        if isinstance(context, CameraTrackingContext):
+            target["stream_id"] = context.streamId
+            if pair == ("selectCameraPerson", "apply_live_person") and isinstance(context, SelectCameraContext):
+                return SelectCameraPerson(**target, person_id=context.person[0], previous_person_id=context.previousPersonId or None)
+            if pair == ("calibrateCameraPerson", "calibrate_live") and isinstance(context, CalibrateCameraContext):
+                return CalibrateCameraPerson(**target, person_id=context.personId,
+                                             previous_calibration_id=context.previousCalibrationId or None)
         if (action.name, action.sourceComponentId) == ("startHostCamera", "start_camera") and isinstance(context, StartCameraContext):
             return StartHostCamera(**target, device_id=context.device[0], rotation=int(context.rotation[0]))
         if (action.name, action.sourceComponentId) == ("stopHostCamera", "stop_camera") and type(context) is SourceContext:

@@ -257,6 +257,53 @@ class LaboratoryRuntime:
                 raise RevisionConflict("Esperá el seguimiento del fotograma actual.")
             return self.calibrate()
 
+    def _live_frame(self, camera):
+        frame = self.frame
+        if (self.kind != "camera" or frame is None or self.epoch != self.transport.epoch
+                or camera.get("status") != "ready" or frame.stream_id != camera.get("stream_id")):
+            return None
+        captured = frame.captured_monotonic_s or frame.available_monotonic_s
+        return frame if 0 <= self.clock() - captured < 1.0 else None
+
+    def _camera_tracking(self, camera):
+        if self.kind != "camera" or not camera.get("stream_id"):
+            return None
+        frame = self._live_frame(camera)
+        people = sorted(frame.persons, key=lambda person: person.person_id)[:32] if frame else []
+        selected = next((person for person in people if person.person_id == self.person_id), None)
+        return {"stream_id": camera["stream_id"], "person_id": self.person_id,
+                "person_ids": [person.person_id for person in people],
+                "calibration_id": self.calibration.id if self.calibration else None,
+                "calibrated": selected is not None and self.calibration is not None
+                    and self.calibration.stream_id == frame.stream_id and self._calibration_matches(self.calibration),
+                "can_calibrate": selected is not None and torso_scale(observed_xy(selected)) is not None}
+
+    def _expect_camera_frame(self, source_revision, stream_id):
+        self._expect_source(source_revision)
+        frame = self._live_frame(self.camera.snapshot())
+        if frame is None or frame.stream_id != stream_id:
+            raise RevisionConflict("Esperá el seguimiento actual de la cámara.")
+        return frame
+
+    def select_camera_person(self, *, source_revision, stream_id, person_id, previous_person_id):
+        with self._source_lock, self._lock:
+            frame = self._expect_camera_frame(source_revision, stream_id)
+            if self.person_id != previous_person_id or not any(person.person_id == person_id for person in frame.persons):
+                raise RevisionConflict("Cambió la persona detectada en la cámara.")
+            if self.person_id != person_id or not self._selection_explicit:
+                self.select_person(person_id)
+
+    def calibrate_camera_person(self, *, source_revision, stream_id, person_id, previous_calibration_id):
+        with self._source_lock, self._lock:
+            frame = self._expect_camera_frame(source_revision, stream_id)
+            calibration_id = self.calibration.id if self.calibration else None
+            selected = next((person for person in frame.persons if person.person_id == person_id), None)
+            if self.person_id != person_id or calibration_id != previous_calibration_id:
+                raise RevisionConflict("Cambió la persona o la calibración de la cámara.")
+            if selected is None or torso_scale(observed_xy(selected)) is None:
+                raise RevisionConflict("Esperá a que se vean los hombros y las caderas de la persona.")
+            return self.calibrate()
+
     def select_person(self, person_id):
         with self._lock:
             known = {p.person_id for p in self.frame.persons} if self.frame else set()
@@ -582,13 +629,14 @@ class LaboratoryRuntime:
 
     def snapshot(self):
         with self._lock:
+            camera = self.camera.snapshot() if self.kind == "camera" else None
             calibratable = False
             if self.kind == "video" and self.frame is not None and self.epoch == self.transport.epoch:
                 person = next((item for item in self.frame.persons if item.person_id == self.person_id), None)
                 calibratable = person is not None and torso_scale(observed_xy(person)) is not None
             return {"source": {"kind":self.kind, "revision":self.source_revision,
                                "job":self.library.snapshot(self.job_id) if self.job_id else None,
-                               "camera":self.camera.snapshot() if self.kind == "camera" else None},
+                               "camera":camera},
                     "motion_frame":self.frame.model_dump() if self.frame else None,
                     "conditioned_motion_frame":self.model.conditioned_frame.model_dump() if self.model and self.model.conditioned_frame else None,
                     "features":self.features.model_dump() if self.features else None,
@@ -600,6 +648,7 @@ class LaboratoryRuntime:
                                "video_anchor_s":self.transport.anchor_position if self.kind=="video" else None,
                                "video_boundary_s":self.transport.boundary() if self.kind=="video" else None,
                                "person_id":self.person_id,
+                               "camera_tracking":self._camera_tracking(camera) if camera is not None else None,
                                "selection_status":self.selection_status, "can_confirm_person":True,
                                "can_calibrate_video":calibratable}, **self.audio.snapshot()}
 

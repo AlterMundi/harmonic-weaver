@@ -91,6 +91,21 @@ class StopHostCamera(SourceTarget):
     action: Literal["stopHostCamera"] = "stopHostCamera"
 
 
+class CameraPersonTarget(SourceTarget):
+    stream_id: str = Field(min_length=1, max_length=128)
+    person_id: str = Field(min_length=1, max_length=128)
+
+
+class SelectCameraPerson(CameraPersonTarget):
+    action: Literal["selectCameraPerson"] = "selectCameraPerson"
+    previous_person_id: str | None = Field(max_length=128)
+
+
+class CalibrateCameraPerson(CameraPersonTarget):
+    action: Literal["calibrateCameraPerson"] = "calibrateCameraPerson"
+    previous_calibration_id: str | None = Field(max_length=128)
+
+
 class SetFaceFundamental(RevisionTarget):
     action: Literal["setFaceFundamental"] = "setFaceFundamental"
     fundamental_hz: Number = Field(ge=FACE_HOME_HZ, le=FACE_MAX_HZ)
@@ -98,7 +113,7 @@ class SetFaceFundamental(RevisionTarget):
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource |
-                    StartHostCamera | StopHostCamera,
+                    StartHostCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson,
                     Field(discriminator="action")]
 
 
@@ -137,6 +152,7 @@ def controls_state(state):
         "can_undo": state["can_undo"],
         "can_redo": state["can_redo"],
         "source_revision": (state.get("source") or {}).get("revision"),
+        "camera_tracking": (state.get("runtime") or {}).get("camera_tracking"),
         "video": video_target(state),
     }
 
@@ -154,6 +170,13 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         if runtime is None:
             raise ValueError("El motor corporal no está disponible.")
         return runtime.select_tracked_source(job_id=command.job_id, source_revision=command.source_revision)
+    if isinstance(command, CameraPersonTarget):
+        if runtime is None:
+            raise ValueError("El motor corporal no está disponible.")
+        target = dict(source_revision=command.source_revision, stream_id=command.stream_id, person_id=command.person_id)
+        if isinstance(command, SelectCameraPerson):
+            return runtime.select_camera_person(**target, previous_person_id=command.previous_person_id)
+        return runtime.calibrate_camera_person(**target, previous_calibration_id=command.previous_calibration_id)
     if isinstance(command, VideoTarget):
         if runtime is None:
             raise ValueError("Este control requiere una fuente de video lista.")
