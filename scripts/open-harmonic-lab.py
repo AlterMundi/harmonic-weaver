@@ -9,6 +9,7 @@ import shlex
 import socket
 import subprocess
 import time
+from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler
 
 URL = 'http://localhost:18879/'
@@ -70,16 +71,43 @@ def ensure_component(kind):
                               lambda:component_ready(8765,'Weaver'))
 
 
-def spatializer_projection_ready():
+def spatializer_projection_status():
     try:
-        with build_opener(ProxyHandler({})).open('http://127.0.0.1:5051/health',timeout=.8) as response:
-            return json.loads(response.read(1024)) == {'surface':'spatializer','ready':True}
+        opener = build_opener(ProxyHandler({}))
+        try:
+            response = opener.open('http://127.0.0.1:5051/health', timeout=.8)
+        except HTTPError as exc:
+            if exc.code != 503:
+                exc.close()
+                return None
+            response = exc
+        with response:
+            state = json.loads(response.read(1024))
+            if state == {'surface': 'spatializer', 'ready': response.status == 200}:
+                return state['ready']
     except (OSError, ValueError):
-        return False
+        pass
+    return None
+
+
+def spatializer_projection_ready():
+    return spatializer_projection_status() is True
 
 
 def ensure_spatializer_projection():
-    return ensure_lab_session(5051,'harmonic-lab-spatializer-a2ui',['--spatializer-projection-only'],20,
+    status = spatializer_projection_status()
+    if status is True:
+        return 'reused'
+    if status is False:
+        # The correct adapter already owns the port. It can reconnect to the
+        # current engine stream without replacing either process.
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            time.sleep(.25)
+            if spatializer_projection_ready():
+                return 'reused'
+        raise RuntimeError('Spatializer está abierto, pero su motor no confirma los controles. Revisá el audio de la estación y reintentá.')
+    return ensure_lab_session(5051, 'harmonic-lab-spatializer-a2ui', ['--spatializer-projection-only'], 20,
                               spatializer_projection_ready)
 
 

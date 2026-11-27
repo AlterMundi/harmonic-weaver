@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from ..drivers.spatializer import BeaconStateReader
 from .a2ui import local_request, spatializer_router
+from .controls import spatializer_controls
 
 
 def create_spatializer_app(osc_port: int, *, writable: bool = False) -> FastAPI:
@@ -35,7 +36,7 @@ def create_spatializer_app(osc_port: int, *, writable: bool = False) -> FastAPI:
 
     @app.get("/health")
     def health():
-        ready = reader.read() is not None
+        ready = spatializer_controls(reader.read(), writable=writable)["confirmed"]
         return JSONResponse({"surface": "spatializer", "ready": ready}, status_code=200 if ready else 503)
 
     app.include_router(spatializer_router(reader, local_request, writable))

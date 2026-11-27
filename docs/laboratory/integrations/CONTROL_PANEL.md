@@ -221,7 +221,12 @@ interface was already up. This launch leaves the guitar controller and
 the body laboratory untouched. When the existing audio profile has no
 compatible input or output, the station reports the failure and offers a
 manual retry. Starting the projection does not select a signal source or
-activate recording.
+activate recording. The updated receiver candidate requires the same
+confirmed core controls in health and the surface. When an existing
+projection temporarily loses its OSC engine, a retry waits briefly for
+that adapter to recover and reuses it. A failure leaves the legacy
+interface available and explains in the room that the station's controls
+could not be prepared. An unrelated port owner is preserved.
 
 For H.B. Guitar, `?service=guitar&projection=guitar` opens the existing
 controller and mounts its surface if the receiver has the candidate A2UI

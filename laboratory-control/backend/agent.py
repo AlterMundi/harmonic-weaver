@@ -205,7 +205,13 @@ def worker(ident,names,projection=None):
                 else:
                     result={'status':m.ensure_panel(panel) if name=='guitar' else m.ensure_component(name)}
                     if projection=='spatializer':
-                        result['projection']=m.ensure_spatializer_projection()
+                        try:
+                            result['projection'] = m.ensure_spatializer_projection()
+                        except (RuntimeError, OSError):
+                            result = {
+                                'status': 'failed', 'projection': 'failed',
+                                'message': 'Spatializer está abierto, pero no pudimos preparar sus controles.',
+                            }
             except Exception as exc:result={'status':'failed','message':str(exc)[:300]}
             job['results'][name]=result;atomic(STATE/'job.json',job)
         job.update(phase='finished',finished=time.time());atomic(STATE/'job.json',job)

@@ -5,22 +5,30 @@ const origin = 'http://127.0.0.1:18796';
 const location = origin + '/harmonic_lab/?service=body&projection=harmocap';
 const panel = new URL('../../laboratory-control/', import.meta.url);
 
-async function station(page: Page) {
-  const body = {id: 'body', label: 'Weaver', status: 'stopped', enabled: true, installed: true,
-    url: null as string | null, harmocapProjectionReady: false};
+async function station(page: Page, surface = 'harmocap') {
+  const isAudio = surface === 'spatializer';
+  const service = isAudio ? 'audio' : 'body';
+  const body = {id: service, label: isAudio ? 'Spatializer' : 'Weaver', status: 'stopped', enabled: true, installed: true,
+    url: null as string | null, harmocapProjectionReady: false, projectionReady: false};
   const host = {id: 'legion', label: 'Legion', online: true, services: [body],
-    projectionSurfaces: ['weaver', 'harmocap'], profile: {services: {body: true}, environment: {}},
-    job: null as null | {id: string, phase: string, services: string[], results: Record<string, {status: string}>}};
-  const starts: Array<{id: string, service: string}> = [];
+    projectionSurfaces: [surface], profile: {services: {[service]: true}, environment: {}},
+    job: null as null | {id: string, phase: string, services: string[], results: Record<string, {status: string, projection?: string}>}};
+  const starts: Array<{id: string, service: string, projection?: string}> = [];
   await page.route(origin + '/**', route => {
     const {pathname} = new URL(route.request().url());
+    if (pathname === '/room') {
+      return route.fulfill({contentType: 'text/html', body: `<iframe
+        src="/harmonic_lab/?service=${service}&projection=${surface}"></iframe>
+        <script>window.receipts = [];
+        window.addEventListener('message', event => window.receipts.push(event.data));</script>`});
+    }
     if (pathname.endsWith('/api/status')) {
       return route.fulfill({json: {hosts: [host], csrf: 'test'}});
     }
     if (pathname.endsWith('/api/start')) {
       const request = route.request().postDataJSON();
       starts.push(request);
-      host.job = {id: request.id, phase: 'starting', services: ['body'], results: {}};
+      host.job = {id: request.id, phase: 'starting', services: [service], results: {}};
       return route.fulfill({json: {job: host.job}});
     }
     const isScript = pathname.endsWith('/app.js');
@@ -78,4 +86,33 @@ test('the selected stopped service starts once after another job finishes', asyn
   await page.getByRole('button', {name: 'Actualizar estado'}).click();
   await expect.poll(() => starts.length).toBe(1);
   await expect(page.getByText('Preparando HarMoCAP…', {exact: true})).toBeVisible();
+});
+
+
+test('Spatializer hands off to the room only after controls are ready', async ({page}) => {
+  const {body: audio, host, starts} = await station(page, 'spatializer');
+  await page.goto(origin + '/room');
+  const room = page.frameLocator('iframe');
+  await expect.poll(() => starts.length).toBe(1);
+  expect(starts[0]).toMatchObject({service: 'audio', projection: 'spatializer'});
+
+  audio.status = 'ready';
+  audio.url = 'http://localhost:5050/';
+  host.job = {id: starts[0].id, phase: 'finished', services: ['audio'],
+    results: {audio: {status: 'failed', projection: 'failed'}}};
+  await room.getByRole('button', {name: 'Actualizar estado'}).click();
+  await expect(room.getByText('Spatializer está abierto, pero sus controles no están disponibles.',
+    {exact: false})).toBeVisible();
+  expect(await page.evaluate(() => (window as Window & {receipts?: unknown[]}).receipts)).toEqual([]);
+  expect(starts).toHaveLength(1);
+
+  await room.getByRole('button', {name: 'Reintentar'}).click();
+  await expect.poll(() => starts.length).toBe(2);
+  audio.projectionReady = true;
+  host.job = {id: starts[1].id, phase: 'finished', services: ['audio'],
+    results: {audio: {status: 'reused', projection: 'reused'}}};
+  await room.getByRole('button', {name: 'Actualizar estado'}).click();
+  await expect.poll(() => page.evaluate(() => (window as Window & {receipts?: unknown[]}).receipts))
+    .toContainEqual({type: 'harmonic-lab-ready', surface: 'spatializer', host: 'legion', csrf: 'test'});
+  expect(starts).toHaveLength(2);
 });

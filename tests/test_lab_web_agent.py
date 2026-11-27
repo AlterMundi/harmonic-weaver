@@ -62,6 +62,11 @@ class AgentTests(unittest.TestCase):
             ensure.assert_called_once_with('audio')
             project.assert_called_once_with()
             self.assertEqual(job['results'],{'audio':{'status':'reused','projection':'started'}})
+            project.side_effect = RuntimeError('private diagnostic')
+            a.worker('failed',['audio'],'spatializer')
+            failure=json.loads((Path(td)/'job.json').read_text())['results']['audio']
+            self.assertEqual(failure['projection'],'failed')
+            self.assertNotIn('private diagnostic',failure['message'])
 
     def test_projection_rejects_other_routes_and_surfaces(self):
         with tempfile.TemporaryDirectory() as td, patch.object(a, 'STATE', Path(td)), patch.object(a, 'HTTPConnection') as connect:

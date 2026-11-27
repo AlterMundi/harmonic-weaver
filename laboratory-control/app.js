@@ -49,6 +49,9 @@ function showStationState(h,s){
   notice(h.job.services.includes(stationService)?'Preparando '+stationLabel+'…':'El equipo está preparando otro instrumento.');return;
  }
  if(stationFailed(h)){
+  if(projectedSurface==='spatializer'&&s.status==='ready'&&h.job.results?.audio?.projection==='failed'){
+   notice('Spatializer está abierto, pero sus controles no están disponibles. Revisá el audio de esta estación y reintentá.');return;
+  }
   notice('No se pudo preparar '+stationLabel+'. '+(canStartStation(h,s)?
    'Podés volver a intentar.':'Volvé a comprobar si sus controles están disponibles.'));return;
  }

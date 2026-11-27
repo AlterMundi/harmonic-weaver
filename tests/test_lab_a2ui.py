@@ -652,6 +652,17 @@ def test_spatializer_band_writes_require_opt_in_and_osc_readback(tmp_path, stand
                           (band_solo, [1.0]), (band_solo, [0.0])]
 
 
+def test_spatializer_health_requires_the_controls_projected_as_ready(monkeypatch):
+    from harmonic_weaver.lab import spatializer_app
+
+    dump = {"stream_id": "engine", "values": {"/beacon/master": 1.0}}
+    monkeypatch.setattr(spatializer_app.BeaconStateReader, "read", lambda _: dump)
+    with TestClient(spatializer_app.create_spatializer_app(57120), base_url="http://127.0.0.1") as client:
+        assert client.get("/health").status_code == 503
+        dump["values"]["/beacon/mix"] = 0.5
+        assert client.get("/health").json() == {"surface": "spatializer", "ready": True}
+
+
 def test_direct_actor_and_projection_operate_on_the_same_lab(tmp_path):
     with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
         with client.websocket_connect("ws://127.0.0.1/api/a2ui/weaver/live") as projection:
