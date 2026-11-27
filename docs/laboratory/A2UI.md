@@ -137,6 +137,14 @@ one to the native macro writer. Target mappings stay in the active preset.
 `setPerformanceControl` uses the configuration writer for expression and
 transient mix. Both check the observed session and configuration revision.
 
+Weaver and HarMoCAP share the live person selection, calibration and
+performance marks. `markPerformance` records «Se siente bien» in the
+existing mark journal. The action binds the observed source revision,
+transport epoch, stream and person. The runtime requires the current
+matching observation and records its frame time. Stale actions return
+409. Both projections show the confirmed session count without editing
+the active preset or starting a device.
+
 ## Protocol and renderer
 
 The service sends A2UI 1.0 envelopes with the canonical Basic catalog.

@@ -77,6 +77,21 @@ their preimages, and the existing download still returned 200. The
 previous agent executable is `harmonic-lab-agent.preset-import.rollback`
 and the prior gateway is `e70e57608cd7`.
 
+Legion adopted the shared performance actions in body patch
+`ff21461901d2`. Weaver and HarMoCAP read the same ready session. Chromium
+rendered the session mark count in the native Weaver table at desktop and
+narrow widths. The live read sent no writes and the mark button was hidden
+with no tracked person. A command bound to the previous session returned
+409. The saved configuration and JACK profile matched their preimages.
+
+In an isolated Legion run the Three.js Weaver table chose the second
+person from simulated tracking and registered «Se siente bien». The
+HarMoCAP web projection received the same person and confirmed count.
+The mark journal recorded that person's observed frame time. The source
+and mark actions did not start a device. All 20 Lab A2UI tests passed.
+Real camera and participant acceptance remain pending. The previous body
+source is retained under `body-weaver-marks.rollback.previous`.
+
 The performance controls were exercised in the Holodeck renderer and
 native web projection against a disposable Weaver Lab. The intensity
 macro changed the shared master setting, and a change to transient mix
