@@ -255,10 +255,29 @@ The same Legion readback found the existing checkout at `f627f34`.
 Its tracked launch and desktop changes include the `view=instrumento`
 entry and recovery of the operator's PipeWire runtime. The candidate
 incorporates both. The installed local launcher also mentions a separate
-headless router on port 8767. Its expected `scripts/router-session.py`
-was absent from that checkout. The maintained source is `e04b627`,
-including the finite launcher, Stage factory and authenticated receiver
-panel. Runtime adoption and A2UI coverage of the patchbay remain open.
+headless router on port 8767. The receiving update restores its finite
+launcher and single bounded log from `e04b627`. The router is independent
+of the body session and can run without a camera, output device or guitar.
+It remains unselected until enabled in the receiver's ordinary settings.
+
+The `router` A2UI surface talks to the same Stage factory as the native
+patchbay. It reads the active scene, paused-output status, named scenes
+and active-scene routes. Its typed operations switch scenes or enable
+and disable an existing route against the active Stage revision. The
+full patchbay remains the editor for scene authoring, new routes and
+transforms. On Legion the ordinary launcher moved from stopped to ready,
+reused its running service, and switched a temporary empty scene through
+A2UI. The native Stage socket confirmed the change and the receiver
+refused the stale action. The test process exited and discarded the
+temporary scene. A Holodeck entry for the independent router and the
+remaining editor operations are pending.
+
+Home package `b918ea22` and Legion agent `558f3249` select the existing
+protected receiver for the router. The panel offers Ruteos de Weaver
+as an optional independent service. Chromium verified it was installed
+and stopped with the checkbox unchecked. The saved profile matched
+and the anonymous projection request returned 401. The receiver keeps
+the preceding agent and the reversible Stage source patch.
 
 On 2026-11-27, an isolated Legion run at source `3a37339` started the actual
 Weaver and owned Shaper with the existing actor's installed Python environments
