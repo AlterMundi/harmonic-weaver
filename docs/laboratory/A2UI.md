@@ -233,8 +233,13 @@ requires its separately selected fixture.
   tracking readiness and lets an operator calibrate the selected person in
   a ready video. It uses the same Lab runtime as the native calibrator and
   checks the video generation, transport epoch, selected person and previous
-  calibration. Camera activation, source selection and fresh tracking remain
-  in the existing operator interface.
+  calibration. The HarMoCAP station also lets an operator choose among ready
+  videos in the running Lab. `selectTrackedSource` checks the current session
+  and `source_revision` before switching the shared source. It reuses tracking
+  already in memory and puts the selected video in pause. The same operation
+  is available at `POST /api/lab/controls` with `session_id`,
+  `source_revision`, and the ready `job_id`. Camera activation and preparing
+  new videos still use the native operator interface.
 - **Shaper:** master and per-voice gain write the existing Weaver preset.
   Per-voice mute and solo and the Shaper output level use the same preset
   revision checks and share their effects with the ordinary UI.
@@ -306,7 +311,7 @@ Keep the current operator surfaces available during receiving qualification.
 
 | Surface | Current shared contract | Remaining receiving work |
 | --- | --- | --- |
-| Weaver, HarMoCAP and Shaper | Lab session and revision; Weaver's voice and selected video controls; existing Shaper routing | Carry the remaining operator controls and device selection through the same domain operations; mount in Holodeck |
+| Weaver, HarMoCAP and Shaper | Lab session and revision; mix, ready-video selection and calibration, and existing Shaper routing through protected Holodeck surfaces | Carry the remaining operator controls, new-video preparation, and explicit host device selection through the same domain operations |
 | Rostro | Shared tuning with per-trial frequency pinning | Bring the full reader and its explicit local camera and trial lifecycle into the A2UI surface |
 | Spatializer | Engine stream and confirmed typed OSC-backed controls | Cover the remaining operator functions against the authoritative engine and mount in Holodeck |
 | H.B. Guitar | Existing controller state and explicit start, stop and save operations | Add the shared A2UI surface and bind its controls to the instrument asset |

@@ -178,6 +178,21 @@ def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
         def snapshot(self):
             return {"shaper": {"applied_revision": -1, "audio_disabled": True}}
 
+    class TestCamera:
+        active = False
+
+        def start(self, index, settings):
+            self.active = True
+
+        def close(self):
+            self.active = False
+
+        def snapshot(self):
+            return {}
+
+        def latest(self):
+            return None
+
     store = SessionStore(tmp_path, prepare=PreparedRoutes)
     library = VideoLibrary(tmp_path)
     job = VideoJob("example", Path("fixture.mp4"), PerceptionSettings(checkpoint="not-used"),
@@ -190,7 +205,7 @@ def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
                         available_monotonic_s=0, timestamp_origin="synthetic", width=640, height=480,
                         persons=[Person(person_id=name, joints=joints) for name in job.person_ids])
     library.frame_at = lambda job_id, position: frame
-    runtime = LaboratoryRuntime(store, library=library, audio=InactiveAudio())
+    runtime = LaboratoryRuntime(store, library=library, camera=TestCamera(), audio=InactiveAudio())
     runtime.kind, runtime.job_id = "video", job.id
     app = create_app(tmp_path, store=store, runtime=runtime)
 
@@ -268,6 +283,35 @@ def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
                 native = client.get("/api/lab/controls").json()["video"]
                 assert native["calibrated"]
                 assert native["calibration_id"] == runtime.calibration.id
+
+            alternate = VideoJob("second", tmp_path / "private" / "ensayo.mp4", job.settings,
+                                 status="ready", generation="generation-2", duration_s=30,
+                                 media_id="second-media", cache_key="second-tracking")
+            library.jobs[alternate.id] = alternate
+            view_response = client.get("/api/a2ui/harmocap")
+            assert str(alternate.path.parent) not in view_response.text
+            view = view_response.json()[0]["createSurface"]
+            picker = next(c for c in view["components"] if c["id"] == "tracked_source")
+            assert picker["options"] == [{"label": "fixture.mp4", "value": job.id},
+                                         {"label": "ensayo.mp4", "value": alternate.id}]
+            command = {"version": "1.0", "action": {"name": "selectTrackedSource", "surfaceId": "harmocap",
+                "sourceComponentId": "apply_source", "timestamp": "2026-11-23T00:00:00Z",
+                "context": {"sessionId": store.state.session_id, "sourceRevision": view["dataModel"]["sourceRevision"],
+                            "selectedJob": [alternate.id]}}}
+            assert client.post("/api/a2ui/harmocap/actions", json=command).status_code == 200
+            assert client.post("/api/a2ui/harmocap/actions", json=command).status_code == 409
+            assert client.get("/api/a2ui/weaver").json()[0]["createSurface"]["dataModel"]["video"]["jobId"] == alternate.id
+            assert client.get("/api/state").json()["source"]["job"]["id"] == alternate.id
+            assert store.last_video()["path"] == str(alternate.path)
+            assert not runtime.transport.playing and alternate.thread is None
+
+            runtime.open_camera(0, job.settings)
+            context = command["action"]["context"]
+            context["sourceRevision"] = client.get("/api/lab/controls").json()["source_revision"]
+            assert client.post("/api/a2ui/harmocap/actions", json=command).status_code == 422
+            assert runtime.camera.active
+            camera_view = client.get("/api/a2ui/harmocap").json()[0]["createSurface"]
+            assert all(c["id"] != "tracked_source" for c in camera_view["components"])
     finally:
         store.close()
 

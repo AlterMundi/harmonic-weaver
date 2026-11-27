@@ -9,7 +9,7 @@ from ..a2ui_transport import event_stream, initial_message, local_request, path,
 from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
 from .controls import (
-    CalibrateVideo, History, SeekVideo, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
+    CalibrateVideo, History, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch,
     SpatializerChange, apply_control, controls_state, spatializer_controls,
 )
@@ -18,7 +18,8 @@ from .store import RevisionConflict, SessionStore
 SURFACE = "weaver"
 ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
-HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo"}
+TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource"}
+HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", *TRACKING_ACTIONS}
 OPERATIONS = {"apply_master": "setMaster", "apply_output": "setOutputGain", "undo": "undo", "redo": "redo"}
 
 
@@ -57,13 +58,19 @@ class CalibrationContext(VideoSessionContext):
     previousCalibrationId: str = Field(max_length=128)
 
 
+class TrackedSourceContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    sourceRevision: int = Field(ge=0)
+    selectedJob: list[str] = Field(min_length=1, max_length=1)
+
+
 class Action(Contract):
     name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
-                  "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo"]
+                  "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
-    context: ActionContext | VideoContext | SeekContext | PersonContext | CalibrationContext
+    context: ActionContext | VideoContext | SeekContext | PersonContext | CalibrationContext | TrackedSourceContext
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -211,20 +218,32 @@ def video_control(video):
     return data, components
 
 
-def tracking_surface(state):
+def tracking_surface(state, tracked_sources):
     source = state.get("source") or {}
     job = source.get("job") or {}
     status, _ = runtime_state(state)
     if source.get("kind") == "video":
-        status = {"ready": "Seguimiento de video listo", "failed": "No se pudo preparar el seguimiento del video",
+        status = {"ready": "Seguimiento de video listo", "error": "No se pudo preparar el seguimiento del video",
                   "cancelled": "Seguimiento cancelado"}.get(job.get("status"), "Preparando seguimiento del video")
     data = {"sessionId": state["session"]["session_id"], "sourceStatus": status}
-    children = ["source_status", "source_operator"]
+    children = ["source_status"]
     components = [
         {"id": "root", "component": "Column", "children": children},
         {"id": "source_status", "component": "Text", "text": path("sourceStatus")},
-        {"id": "source_operator", "component": "Text", "text": "Elegí el video o la cámara desde el laboratorio corporal del equipo."},
     ]
+    if tracked_sources and source.get("kind") != "camera":
+        data.update(sourceRevision=source["revision"], selectedJob=[job["id"]] if job.get("status") == "ready" else [])
+        children.extend(["tracked_source", "apply_source"])
+        components.extend([
+            {"id": "tracked_source", "component": "ChoicePicker", "label": "Videos con seguimiento listo",
+             "variant": "mutuallyExclusive", "value": path("selectedJob"),
+             "options": [{"label": candidate["name"], "value": candidate["id"]} for candidate in tracked_sources]},
+            *button("apply_source", "Usar este video", "selectTrackedSource", revision=False,
+                    sessionId=path("sessionId"), sourceRevision=path("sourceRevision"), selectedJob=path("selectedJob")),
+        ])
+    children.append("source_operator")
+    components.append({"id": "source_operator", "component": "Text",
+                       "text": "Para usar una cámara o preparar otro video, abrí el laboratorio corporal del equipo."})
     video = controls_state(state)["video"]
     if video is None:
         return data, components
@@ -246,9 +265,9 @@ def tracking_surface(state):
     return data, components
 
 
-def surface(state, surface_id: ControlSurface = SURFACE):
+def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=()):
     if surface_id == "harmocap":
-        return tracking_surface(state)
+        return tracking_surface(state, tracked_sources)
     controls = controls_state(state)
     body, audio = runtime_state(state)
     voices, voice_components = voice_controls(controls["voices"])
@@ -311,8 +330,7 @@ def surface(state, surface_id: ControlSurface = SURFACE):
     return data, components
 
 
-def update_messages(state, surface_id: ControlSurface = SURFACE):
-    data, components = surface(state, surface_id)
+def update_messages(data, components, surface_id):
     return [
         {"version": "1.0", "updateDataModel": {"surfaceId": surface_id, "path": "/", "value": data}},
         {"version": "1.0", "updateComponents": {"surfaceId": surface_id, "components": components}},
@@ -322,6 +340,10 @@ def update_messages(state, surface_id: ControlSurface = SURFACE):
 def domain_command(action: Action):
     context = action.context
     target = {"session_id": context.sessionId}
+    if isinstance(context, TrackedSourceContext):
+        if (action.name, action.sourceComponentId) != ("selectTrackedSource", "apply_source"):
+            raise ValueError("El control no corresponde a la fuente de video.")
+        return SelectTrackedSource(**target, source_revision=context.sourceRevision, job_id=context.selectedJob[0])
     if isinstance(context, VideoSessionContext):
         target.update(job_id=context.jobId, generation=context.generation, epoch=context.epoch)
         if (action.name, action.sourceComponentId) == ("setVideoPlaying", "toggle_video") and isinstance(context, VideoContext):
@@ -493,7 +515,12 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
 
     def mount_controls(surface_id: ControlSurface):
         def current():
-            return surface(snapshot(), surface_id)
+            state = snapshot()
+            choices = ()
+            if surface_id == "harmocap" and runtime is not None:
+                active = ((state.get("source") or {}).get("job") or {}).get("id")
+                choices = runtime.library.tracked_choices(active)
+            return surface(state, surface_id, tracked_sources=choices)
 
         @endpoints.get(f"/{surface_id}")
         def read_surface():
@@ -513,16 +540,16 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
             action = envelope.action
             allowed = {"shaper": SHAPER_ACTIONS, "harmocap": HARMOCAP_ACTIONS}.get(surface_id)
             if (action.surfaceId != surface_id or (allowed is not None and action.name not in allowed)
-                    or (action.name == "calibrateVideo" and surface_id != "harmocap")):
+                    or (action.name in TRACKING_ACTIONS and surface_id != "harmocap")):
                 raise HTTPException(422, "El control no pertenece a este instrumento.")
             try:
                 apply_control(store, domain_command(action), runtime)
             except RevisionConflict:
                 return JSONResponse({
                     "message": "El laboratorio cambió en otra interfaz. Revisá el estado y volvé a intentarlo.",
-                    "messages": update_messages(snapshot(), surface_id),
+                    "messages": update_messages(*current(), surface_id),
                 }, status_code=409)
-            return update_messages(snapshot(), surface_id)
+            return update_messages(*current(), surface_id)
 
     for surface_id in ("weaver", "shaper", "harmocap"):
         mount_controls(surface_id)

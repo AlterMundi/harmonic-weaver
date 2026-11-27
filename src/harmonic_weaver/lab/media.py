@@ -4,6 +4,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from dataclasses import dataclass, field
 import json
+from itertools import islice
 from pathlib import Path
 import threading
 from uuid import uuid4
@@ -168,6 +169,23 @@ class VideoLibrary:
     def list_assets(self):
         with self._lock:
             return list(self.assets.values())
+
+    def tracked_choices(self, current_job=None):
+        """A bounded presentation of completed jobs, without local paths or observations."""
+        with self._lock:
+            ready = (job for job in reversed(self.jobs.values())
+                     if job.id != current_job and job.status == "ready" and job.generation)
+            current = self.jobs.get(current_job)
+            first = [current] if current and current.status == "ready" and current.generation else []
+            return [{"id": job.id, "name": " ".join(job.path.name.split())[:120] or "Video"}
+                    for job in [*first, *islice(ready, 32 - len(first))]]
+
+    def tracked_job(self, job_id):
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if not job or job.status != "ready" or not job.generation:
+                raise ValueError("Ese video ya no está listo para reproducir.")
+            return job.public()
 
     def asset_path(self, media_id):
         """Resolve a persisted library asset, independently of tracking jobs."""

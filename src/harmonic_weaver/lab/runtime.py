@@ -25,10 +25,12 @@ class LaboratoryRuntime:
         self.clock = clock
         self.transport = Transport(clock=clock)
         self._lock = threading.RLock()
+        self._source_lock = threading.RLock()
         self._stop = threading.Event()
         self._thread = None
         self.kind = None
         self.job_id = None
+        self.source_revision = 0
         self.person_id = None
         self.calibration = None
         self.calibration_notice = None
@@ -83,10 +85,26 @@ class LaboratoryRuntime:
         self.audio.submit(targets, max(0, self.revision))
 
     def open_video(self, path, settings, force=False):
-        job = self.library.open(path, settings, force=force)
+        with self._source_lock:
+            job = self.library.open(path, settings, force=force)
+            return self._activate_video(job, settings)
+
+    def select_tracked_source(self, *, job_id, source_revision):
+        with self._source_lock:
+            if source_revision != self.source_revision:
+                raise RevisionConflict("La fuente de movimiento cambió.")
+            if self.kind == "camera":
+                raise ValueError("Cerrá la cámara en el laboratorio corporal antes de cambiar a video.")
+            job = self.library.tracked_job(job_id)
+            if self.kind != "video" or self.job_id != job_id:
+                settings = PerceptionSettings.model_validate(job["perception"])
+                self._activate_video(job, settings, autoplay=False)
+
+    def _activate_video(self, job, settings, *, autoplay=None):
         self.camera.close()
         with self._lock:
             self.kind, self.job_id = "video", job["id"]
+            self.source_revision += 1
             self.person_id, self.calibration, self.frame = None, None, None
             self.calibration_notice = None
             self.selection_status = "automatic"
@@ -94,7 +112,7 @@ class LaboratoryRuntime:
             self._selection_explicit = False
             self.model = None
             self.transport.reset()
-            self._autoplay_pending = self.store.source_preferences()["autoplay_video"]
+            self._autoplay_pending = self.store.source_preferences()["autoplay_video"] if autoplay is None else autoplay
             self._reset()
             self.store.record_event("source", {"kind":"video", "job":job, "perception":settings.model_dump()})
         self.store.remember_video({"path": job["path"], "perception": settings.model_dump()})
@@ -102,12 +120,17 @@ class LaboratoryRuntime:
         return job
 
     def open_camera(self, index, settings, *, device_path=None, device_id=None):
+        with self._source_lock:
+            return self._activate_camera(index, settings, device_path=device_path, device_id=device_id)
+
+    def _activate_camera(self, index, settings, *, device_path, device_id):
         if device_path is None:
             self.camera.start(index,settings)
         else:
             self.camera.start(index,settings,device_path=device_path,device_id=device_id)
         with self._lock:
             self.kind, self.job_id = "camera", None
+            self.source_revision += 1
             self.person_id, self.calibration, self.frame = None, None, None
             self.calibration_notice = None
             self.selection_status = "automatic"
@@ -122,12 +145,17 @@ class LaboratoryRuntime:
         return self.camera.snapshot()
 
     def close_source(self):
+        with self._source_lock:
+            self._close_source()
+
+    def _close_source(self):
         self.store.remember_video(None)
         self.camera.close()
         if self.job_id:
             self.library.cancel(self.job_id)
         with self._lock:
             self.kind, self.job_id = None, None
+            self.source_revision += 1
             self._autoplay_pending = False
             self.frame, self.person_id, self.calibration = None, None, None
             self.calibration_notice = None
@@ -492,14 +520,15 @@ class LaboratoryRuntime:
                                            "unavailable" if audio.get("error") else "connected"}
 
     def retry_cpu(self, job_id):
-        if self.kind != "video" or self.job_id != job_id:
-            raise ValueError("La fuente cambió; seleccioná el video que querés recuperar.")
-        job = self.library.snapshot(job_id)
-        if job["status"] not in {"error", "cancelled", "ready"}:
-            raise ValueError("Cancelá la extracción activa antes de recuperar.")
-        settings = PerceptionSettings.model_validate(job["perception"])
-        settings.device = "cpu"
-        return self.open_video(job["path"], settings)
+        with self._source_lock:
+            if self.kind != "video" or self.job_id != job_id:
+                raise ValueError("La fuente cambió; seleccioná el video que querés recuperar.")
+            job = self.library.snapshot(job_id)
+            if job["status"] not in {"error", "cancelled", "ready"}:
+                raise ValueError("Cancelá la extracción activa antes de recuperar.")
+            settings = PerceptionSettings.model_validate(job["perception"])
+            settings.device = "cpu"
+            return self.open_video(job["path"], settings)
 
     def _run(self):
         while not self._stop.is_set():
@@ -540,7 +569,8 @@ class LaboratoryRuntime:
             if self.kind == "video" and self.frame is not None and self.epoch == self.transport.epoch:
                 person = next((item for item in self.frame.persons if item.person_id == self.person_id), None)
                 calibratable = person is not None and torso_scale(observed_xy(person)) is not None
-            return {"source": {"kind":self.kind, "job":self.library.snapshot(self.job_id) if self.job_id else None,
+            return {"source": {"kind":self.kind, "revision":self.source_revision,
+                               "job":self.library.snapshot(self.job_id) if self.job_id else None,
                                "camera":self.camera.snapshot() if self.kind == "camera" else None},
                     "motion_frame":self.frame.model_dump() if self.frame else None,
                     "conditioned_motion_frame":self.model.conditioned_frame.model_dump() if self.model and self.model.conditioned_frame else None,

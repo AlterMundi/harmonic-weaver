@@ -72,13 +72,20 @@ class CalibrateVideo(VideoTarget):
     previous_calibration_id: str | None = Field(max_length=128)
 
 
+class SelectTrackedSource(SessionTarget):
+    action: Literal["selectTrackedSource"] = "selectTrackedSource"
+    source_revision: int = Field(ge=0)
+    job_id: str = Field(min_length=1, max_length=128)
+
+
 class SetFaceFundamental(RevisionTarget):
     action: Literal["setFaceFundamental"] = "setFaceFundamental"
     fundamental_hz: Number = Field(ge=FACE_HOME_HZ, le=FACE_MAX_HZ)
 
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | History |
-                    SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo, Field(discriminator="action")]
+                    SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource,
+                    Field(discriminator="action")]
 
 
 def video_target(state):
@@ -115,6 +122,7 @@ def controls_state(state):
         "voices": [{key: voice[key] for key in ("id", "label", "gain", "muted", "solo")} for voice in preset["voices"]],
         "can_undo": state["can_undo"],
         "can_redo": state["can_redo"],
+        "source_revision": (state.get("source") or {}).get("revision"),
         "video": video_target(state),
     }
 
@@ -122,6 +130,10 @@ def controls_state(state):
 def apply_control(store: SessionStore, command: Command, runtime=None):
     if command.session_id != store.state.session_id:
         raise RevisionConflict("La sesión de laboratorio cambió.")
+    if isinstance(command, SelectTrackedSource):
+        if runtime is None:
+            raise ValueError("El motor corporal no está disponible.")
+        return runtime.select_tracked_source(job_id=command.job_id, source_revision=command.source_revision)
     if isinstance(command, VideoTarget):
         if runtime is None:
             raise ValueError("Este control requiere una fuente de video lista.")

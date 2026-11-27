@@ -143,7 +143,10 @@ The Weaver table opens HarMoCAP with `?service=body&projection=harmocap`.
 The receiver must confirm the HarMoCAP projection independently from Weaver.
 The native link on that panel opens `?mode=a2ui&surface=harmocap` on the selected
 workstation. Start or reuse the shared body service through its configured
-profile. Media selection and camera activation belong to the native body lab.
+profile. HarMoCAP lists up to 32 ready videos in the running Lab by name.
+Switching one uses the existing source and transport and opens paused. An
+active host camera hides the picker and prevents switching to video.
+Preparing a new video and camera activation belong to the native body lab.
 Spatializer uses
 `?service=audio&projection=spatializer`. Only after observing a selected,
 projection-enabled receiver ready, the framed panel sends its same-origin
@@ -259,6 +262,15 @@ Panel rollback is `50c5db775d90`; the agent rollback is
 receiver if withdrawing the surface. The receiving record also retains `index.before.html` and `backend.patch` for
 rollback. The six new content-addressed browser assets leave the preceding
 bundle available while existing browsers finish their work.
+
+The next Legion receiving patch adds ready-video selection to that same
+HarMoCAP surface without replacing the Home or room package. Chromium
+switched between two completed sources through the installed transport.
+The open Weaver view adopted each source and the native Lab verified
+each selection. The fixture restored its former source and closed the
+projections. The receiver has the reversible `receiver.patch` under
+`a2ui-harmocap-sources`. A live camera and the workstation's saved media
+were outside the test.
 
 The Shaper table followed in Holodeck release `2de3b1a412a0`, with Home
 panel `f5fc2795` and Legion agent `0c563744`. A temporary device-free
