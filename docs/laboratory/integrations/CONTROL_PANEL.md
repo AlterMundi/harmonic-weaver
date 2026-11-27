@@ -199,8 +199,14 @@ paused selection. Keep the original available for later replay. For a selected t
 local A2UI page can show the original muted. Play, pause and seek follow
 the shared Lab transport and the file route checks the active session,
 job, generation and original file identity before serving ranges. The
-Home gateway does not carry these media bytes yet. Browser uploads and
-numeric camera index fallback still use the native body lab.
+candidate gateway relays the same active preview to the workshop's
+existing authorized audience. It allows only the three identities from
+that station's surface, verifies a single bounded 4 MiB range, admits at
+most two concurrent video requests, and releases the transport on client
+disconnect. The isolated qualification used a generated original. The
+production gateway and receiver need the coordinated update before this
+route is available. Browser uploads and numeric camera index fallback
+still use the native body lab.
 With a recent observation from the current camera, HarMoCAP selects and
 calibrates a tracked person through the same Lab runtime. Weaver reflects
 the current person and confirmed calibration. Changing camera, losing

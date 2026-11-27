@@ -18,6 +18,7 @@ LAUNCHER=HOME/'Projects/harmonic-weaver/scripts/open-harmonic-lab.py'
 SERVICES={'guitar':(18879,'Guitarra'),'audio':(5050,'Spatializer'),'body':(8765,'Weaver · HarMoCAP · Shaper'),'router':(8767,'Ruteos de Weaver')}
 PROJECTION_SURFACES = frozenset({'weaver', 'shaper', 'rostro', 'harmocap', 'spatializer', 'guitar', 'router'})
 PROJECTION_LIMIT = 120 * 1024
+PREVIEW_RANGE_LIMIT = 4 * 1024**2
 
 
 def router_session(value):
@@ -88,6 +89,51 @@ def stream_projection(request):
                 raise ValueError('Actualización del instrumento inválida')
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
+    finally:
+        connection.close()
+
+
+def stream_preview(request):
+    fields = {'op', 'session', 'job', 'generation', 'first', 'last'}
+    if set(request) != fields or any(
+        not isinstance(request[key], str) or not re.fullmatch(r'[a-f0-9]{32}', request[key])
+        for key in ('session', 'job', 'generation')
+    ):
+        raise ValueError('Vista previa inválida')
+    first, last = request['first'], request['last']
+    if type(first) is not int or type(last) is not int or not 0 <= first <= last < 512 * 1024**2:
+        raise ValueError('Rango inválido')
+    if last - first >= PREVIEW_RANGE_LIMIT:
+        raise ValueError('Rango demasiado grande')
+
+    path = '/api/a2ui/harmocap/preview/' + '/'.join(request[key] for key in ('session', 'job', 'generation'))
+    connection = HTTPConnection('127.0.0.1', SERVICES['body'][0], timeout=8)
+    try:
+        connection.request('GET', path, headers={'Range': f'bytes={first}-{last}'})
+        response = connection.getresponse()
+        output = sys.stdout.buffer
+        if response.status in (404, 416):
+            header = {'status': response.status}
+            if response.status == 416:
+                unsatisfied = re.fullmatch(r'(?:bytes )?\*/([0-9]+)', response.getheader('Content-Range', ''))
+                if unsatisfied is not None:
+                    header['range'] = 'bytes */' + unsatisfied[1]
+            output.write(json.dumps(header).encode() + b'\n')
+            return
+        mime = response.getheader('Content-Type')
+        region = re.fullmatch(r'bytes ([0-9]+)-([0-9]+)/([0-9]+)', response.getheader('Content-Range', ''))
+        if response.status != 206 or mime not in ('video/mp4', 'video/webm') or region is None:
+            raise ValueError('Vista previa no disponible')
+        start, end, total = map(int, region.groups())
+        length = end - start + 1
+        if start != first or not start <= end == min(last, total - 1) or total > 512 * 1024**2:
+            raise ValueError('Respuesta de video fuera de rango')
+        content = response.read(length + 1)
+        if len(content) != length:
+            raise ValueError('Respuesta de video incompleta')
+        header = {'status': 206, 'mime': mime, 'first': first, 'last': end, 'total': total}
+        output.write(json.dumps(header).encode() + b'\n')
+        output.write(content)
     finally:
         connection.close()
 
@@ -280,6 +326,8 @@ if __name__=='__main__':
             request=json.loads(raw)
             if isinstance(request,dict) and request.get('op')=='projection-events':
                 stream_projection(request)
+            elif isinstance(request, dict) and request.get('op') == 'preview-media':
+                stream_preview(request)
             else:
                 print(json.dumps({'ok':True,'data':dispatch(request)},ensure_ascii=False))
         except Exception as exc:print(json.dumps({'ok':False,'error':str(exc)[:300]},ensure_ascii=False));raise SystemExit(1)

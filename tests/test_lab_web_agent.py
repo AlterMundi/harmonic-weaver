@@ -1,4 +1,5 @@
 import importlib.util
+from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
@@ -67,6 +68,31 @@ class AgentTests(unittest.TestCase):
             failure=json.loads((Path(td)/'job.json').read_text())['results']['audio']
             self.assertEqual(failure['projection'],'failed')
             self.assertNotIn('private diagnostic',failure['message'])
+
+    def test_harmocap_preview_is_bound_to_exact_session_and_bounded_range(self):
+        request = {'op':'preview-media', 'session':'1'*32, 'job':'2'*32, 'generation':'3'*32, 'first':2, 'last':4}
+        output = BytesIO()
+        headers = {'Content-Range':'bytes 2-4/8', 'Content-Type':'video/mp4'}
+        response = types.SimpleNamespace(status=206, getheader=lambda name, default=None: headers.get(name, default),
+                                         read=lambda _: b'abc')
+        with patch.object(a, 'HTTPConnection') as connect, patch.object(a.sys, 'stdout', types.SimpleNamespace(buffer=output)):
+            connect.return_value.getresponse.return_value = response
+            for invalid in ({**request,'job':'../private'}, {**request,'last':512*1024**2},
+                            {**request,'last':a.PREVIEW_RANGE_LIMIT+2}):
+                with self.assertRaises(ValueError):
+                    a.stream_preview(invalid)
+            connect.assert_not_called()
+            a.stream_preview(request)
+            connection = connect.return_value
+            connection.request.assert_called_once_with(
+                'GET', '/api/a2ui/harmocap/preview/' + '/'.join(request[k] for k in ('session','job','generation')),
+                headers={'Range':'bytes=2-4'})
+            header, payload = output.getvalue().split(b'\n', 1)
+            self.assertEqual(json.loads(header), {'status':206, 'mime':'video/mp4', 'first':2, 'last':4, 'total':8})
+            self.assertEqual(payload, b'abc')
+            headers['Content-Type'] = 'text/html'
+            with self.assertRaises(ValueError):
+                a.stream_preview(request)
 
     def test_projection_rejects_other_routes_and_surfaces(self):
         with tempfile.TemporaryDirectory() as td, patch.object(a, 'STATE', Path(td)), patch.object(a, 'HTTPConnection') as connect:

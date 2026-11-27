@@ -286,8 +286,12 @@ requires its separately selected fixture.
   an explicit selection. The local A2UI client also follows the shared
   transport in a muted preview for supported originals in that folder.
   A generated MP4 was decoded in two Chromium views that followed shared
-  seek, play and pause. The protected Home relay and real Holodeck
-  receiving remain open. Browser uploads and manual device indices remain
+  seek, play and pause. The candidate Home relay and Holodeck projection
+  were tested with the same real MP4 through an isolated gateway and agent,
+  replacing only the SSH invocation. Wrong hosts and stale generations
+  returned 404, unsupported byte positions returned 416, and closing the
+  source removed its preview. Deployment and paired Holodeck receiving
+  remain open. Browser uploads and manual device indices remain
   in the native interface.
 - **Shaper:** master and per-voice gain write the existing Weaver preset.
   Per-voice mute and solo and the Shaper output level use the same preset

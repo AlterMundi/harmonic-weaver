@@ -6,6 +6,9 @@ const csrf=crypto.randomBytes(24).toString('hex');
 const pending=new Map();
 const projectionReads=new Map();
 const projectionStreams=new Set();
+const previewReads=new Set();
+const previewRangeLimit=4*1024*1024;
+const previewFileLimit=512*1024*1024;
 const projectionSurfaces=new Set(['weaver','shaper','rostro','harmocap','spatializer','guitar','router']);
 function config(){const x=JSON.parse(fs.readFileSync(path.join(state,'control.json'),'utf8'));if(!Array.isArray(x.hosts)||x.hosts.length>8)throw Error('Invalid receiving configuration');return x;}
 function host(id){return config().hosts.find(x=>x.id===id);}
@@ -72,6 +75,70 @@ function streamProjection(res,h,surface,binding){
  });
 }
 
+function receivePreview(h,request,res){return new Promise((resolve,reject)=>{
+ const child=connectReceiver(h,request);
+ const data=[];
+ let size=0;
+ const timer=setTimeout(()=>child.kill('SIGTERM'),16000);
+ const disconnect=()=>child.kill('SIGTERM');
+ res.once('close',disconnect);
+ const cleanup=()=>{
+  clearTimeout(timer);
+  res.removeListener('close',disconnect);
+ };
+ child.stdout.on('data',chunk=>{
+  size+=chunk.length;
+  if(size>previewRangeLimit+1024){child.kill('SIGTERM');return;}
+  data.push(chunk);
+ });
+ child.on('error',error=>{cleanup();reject(error);});
+ child.on('close',code=>{
+  cleanup();
+  try{
+   if(code||size>previewRangeLimit+1024)throw Error('Invalid video response');
+   const buffer=Buffer.concat(data);
+   const boundary=buffer.indexOf(10);
+   if(boundary<0||boundary>1023)throw Error('Invalid video header');
+   resolve([JSON.parse(buffer.subarray(0,boundary).toString('utf8')),buffer.subarray(boundary+1)]);
+  }catch(error){reject(error);}
+ });
+});}
+
+async function sendPreview(req,res,u,session,job,generation){
+ const h=host(u.searchParams.get('host'));
+ if(!h||!Array.isArray(h.projectionSurfaces)||!h.projectionSurfaces.includes('harmocap'))
+  return json(res,404,{message:'Video no disponible en este equipo.'});
+ const range=/^bytes=([0-9]{1,12})-([0-9]{0,12})$/.exec(req.headers.range??'bytes=0-');
+ if(!range)return json(res,416,{message:'El rango de video no es válido.'});
+ const first=Number(range[1]);
+ const last=Math.min(range[2]?Number(range[2]):Infinity,first+previewRangeLimit-1,previewFileLimit-1);
+ if(first>last)return json(res,416,{message:'El rango de video no es válido.'});
+ if(previewReads.size>=2)return json(res,503,{message:'El laboratorio está atendiendo otras vistas.'});
+ const read=receivePreview(h,{op:'preview-media',session,job,generation,first,last},res);
+ previewReads.add(read);
+ try{
+  const [header,body]=await read;
+  if(res.destroyed)return;
+  if(header.status===404)return json(res,404,{message:'La vista previa ya no está disponible.'});
+  if(header.status===416){
+   const unsatisfied=/^bytes \*\/([0-9]{1,9})$/.exec(header.range);
+   if(unsatisfied&&Number(unsatisfied[1])<=previewFileLimit)res.setHeader('Content-Range',header.range);
+   return json(res,416,{message:'El rango está fuera del video.'});
+  }
+  if(header.status!==206||!['video/mp4','video/webm'].includes(header.mime)||
+     !Number.isInteger(header.total)||header.total>previewFileLimit||
+     header.first!==first||header.last!==Math.min(last,header.total-1)||
+     !body.length||body.length!==header.last-first+1)
+   throw Error('Invalid video range');
+  res.writeHead(206,{'Content-Type':header.mime,'Accept-Ranges':'bytes',
+   'Content-Range':`bytes ${first}-${header.last}/${header.total}`,'Content-Length':body.length,
+   'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
+  res.end(body);
+ }catch{
+  if(!res.destroyed)json(res,503,{message:'El video todavía no está disponible.'});
+ }finally{previewReads.delete(read);}
+}
+
 async function sendProjection(req,res,u,surface,kind){
  const h=host(u.searchParams.get('host'));
  if(!h||!Array.isArray(h.projectionSurfaces)||!h.projectionSurfaces.includes(surface))
@@ -134,6 +201,8 @@ const server=http.createServer(async(req,res)=>{
  const route=u.pathname.replace(/^\/taller-[a-z0-9-]{1,32}(?=\/)/,'');
  if(route==='/health'){res.end('{"ok":true}');return;}
  try{
+  const preview=/^\/api\/a2ui\/harmocap\/preview\/([a-f0-9]{32})\/([a-f0-9]{32})\/([a-f0-9]{32})$/.exec(route);
+  if(preview&&req.method==='GET')return await sendPreview(req,res,u,...preview.slice(1));
   const [,surface,kind]=/^\/api\/a2ui\/([a-z]+)(\/(?:actions|events))?$/.exec(route)||[];
   if(projectionSurfaces.has(surface)&&(kind==='/actions'?req.method==='POST':req.method==='GET')){
    try{return await sendProjection(req,res,u,surface,kind);}

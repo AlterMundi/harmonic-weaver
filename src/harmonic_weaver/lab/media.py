@@ -22,6 +22,7 @@ from .store import RevisionConflict
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
 PREPARING = {"hashing", "probing", "building"}
+INBOX_FILE_LIMIT = 512 * 1024**2
 PREVIEW_MIME = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm"}
 
 
@@ -102,7 +103,7 @@ class VideoLibrary:
                         info = entry.stat(follow_symlinks=False)
                     except OSError:
                         continue
-                    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 512 * 1024**2:
+                    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= INBOX_FILE_LIMIT:
                         continue
                     identity = (entry.name, *file_revision(info))
                     ident = sha256(repr(identity).encode()).hexdigest()
@@ -395,7 +396,8 @@ class VideoLibrary:
                 info = job.path.lstat()
             except OSError:
                 return None
-            if not stat.S_ISREG(info.st_mode) or file_revision(info) != job.file_revision:
+            if (not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= INBOX_FILE_LIMIT
+                    or file_revision(info) != job.file_revision):
                 return None
             return job.path, info, mime
 
