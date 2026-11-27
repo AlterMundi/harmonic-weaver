@@ -368,10 +368,36 @@ const operatorStatusReads=new Map();
 const operatorStreams=new Set();
 const hash=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const at=pointer=>({'@path':pointer});
+const spatializerAudioIssues=Object.freeze({
+ input:'La entrada de audio seleccionada no está disponible. Revisá su conexión y reintentá.',
+ output:'La salida de audio seleccionada no está disponible. Revisá su conexión y reintentá.',
+ microphone:'El micrófono seleccionado no está disponible. Revisá su conexión y reintentá.',
+ profile:'Completá la selección de entrada y salidas de audio en esta estación.',
+ jack:'El sistema de audio de esta estación no está disponible. Revisalo y reintentá.',
+});
+function spatializerAudioIssue(result){
+ const issue=result?.audioIssue;
+ return Object.hasOwn(spatializerAudioIssues,issue)?spatializerAudioIssues[issue]:undefined;
+}
+function presentOperatorStatus(state){
+ const audio=state.job?.results?.audio;
+ const detail=spatializerAudioIssue(audio);
+ if(!detail)return state;
+ return {...state,job:{...state.job,results:{...state.job.results,audio:{...audio,message:detail}}}};
+}
+function supportsSpatializer(h){
+ return Array.isArray(h.projectionSurfaces)&&h.projectionSurfaces.includes('spatializer');
+}
+function spatializerProjectionMissing(h,service){
+ return service?.id==='audio'&&service.status==='ready'&&!service.projectionReady&&supportsSpatializer(h);
+}
+function canPrepareService(h,service){
+ return service?.installed&&service.enabled&&(service.status==='stopped'||spatializerProjectionMissing(h,service));
+}
 function readOperator(h){
  let entry=operatorStatusReads.get(h.id);
  if(entry)return entry;
- entry=invoke(h,{op:'status'});
+ entry=invoke(h,{op:'status'}).then(presentOperatorStatus);
  operatorStatusReads.set(h.id,entry);
  const expire=()=>setTimeout(()=>{
   if(operatorStatusReads.get(h.id)===entry)operatorStatusReads.delete(h.id);
@@ -389,7 +415,7 @@ function operatorDocument(h,state){
  const model={host:h.id,profileVersion:hash(profile),enabled:confirmed,audio};
  const controls=[],status=[],settings=[];
  const busy=['queued','starting'].includes(job?.phase);
- const canStart=s=>s?.status==='stopped'&&s.installed&&s.enabled&&!busy;
+ const canStart=s=>canPrepareService(h,s)&&!busy;
  function text(children,id,label){
   controls.push({id,component:'Text',text:label});
   children.push(id);
@@ -402,16 +428,23 @@ function operatorDocument(h,state){
  }
  text(status,'machine',h.label);
  if(busy)text(status,'busy','El equipo está preparando instrumentos…');
- if(services.some(canStart))button(status,'start_all','Iniciar todos','startServices',{service:'all'});
+ if(services.some(s=>s.status==='stopped'&&canStart(s)))button(status,'start_all','Iniciar todos','startServices',{service:'all'});
  for(const service of services.filter(item=>operatorServices.includes(item.id))){
   const {id,label}=service;
-  const running=service.status==='ready',starting=busy&&job.services?.includes(id);
-  const state=running?'En marcha':starting?'Iniciando…':!service.installed?'Sin instalar':!service.enabled?'Desactivado':'Detenido';
+  const projectionMissing=spatializerProjectionMissing(h,service);
+  const running=service.status==='ready'&&!projectionMissing,starting=busy&&job.services?.includes(id);
+  const state=starting?'Iniciando…':running?'En marcha':projectionMissing?'Controles pendientes':
+   !service.installed?'Sin instalar':!service.enabled?'Desactivado':'Detenido';
   text(status,'state_'+id,label+' · '+state);
   const failure=job?.results?.[id];
   if(!running&&!starting&&failure?.status==='failed')
-   text(status,'failed_'+id,'Revisá la configuración de '+label+' antes de reintentar.');
-  if(canStart(service))button(status,'start_'+id,failure?.status==='failed'?'Reintentar '+label:'Iniciar '+label,'startServices',{service:id});
+   text(status,'failed_'+id,(id==='audio'&&spatializerAudioIssue(failure))||
+    (projectionMissing&&failure.projection==='failed'?'Spatializer está abierto, pero sus controles no están disponibles.':
+     'Revisá la configuración de '+label+' antes de reintentar.'));
+  if(canStart(service)){
+   const actionLabel=failure?.status==='failed'?'Reintentar '+label:projectionMissing?'Preparar controles de '+label:'Iniciar '+label;
+   button(status,'start_'+id,actionLabel,'startServices',{service:id});
+  }
   controls.push({id:'enable_'+id,component:'CheckBox',label,value:at('/enabled/'+id)});
   settings.push('enable_'+id);
  }
@@ -478,11 +511,12 @@ async function operatorAction(req,res,h){
    const {service}=context;
    if(![...operatorServices,'all'].includes(service)||action.sourceComponentId!=='start_'+service)
     return [422,{message:'El instrumento no está disponible.'}];
-   if(!state.services.some(row=>(service==='all'||row.id===service)&&row.enabled&&row.installed&&row.status==='stopped')||
+   if(!state.services.some(row=>canPrepareService(h,row)&&(service==='all'?row.status==='stopped':row.id===service))||
       ['queued','starting'].includes(state.job?.phase))
     return [409,{message:'Cambió el estado del equipo. Revisá los instrumentos.'}];
    const id='a2ui_'+hash([h.id,service,action.timestamp]).slice(0,48);
-   return [202,await invoke(h,{op:'start',service,id})];
+   const projection=service==='audio'&&supportsSpatializer(h)?{projection:'spatializer'}:{};
+   return [202,await invoke(h,{op:'start',service,id,...projection})];
   }
   if(action.name==='saveProfile'&&action.sourceComponentId==='save_profile'){
    if(context.profileVersion!==hash(state.profile))

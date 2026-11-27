@@ -351,7 +351,11 @@ def worker(ident,names,projection=None):
                                 'status': 'failed', 'projection': 'failed',
                                 'message': 'Spatializer está abierto, pero no pudimos preparar sus controles.',
                             }
-            except Exception as exc:result={'status':'failed','message':str(exc)[:300]}
+            except Exception as exc:
+                result = {'status':'failed','message':str(exc)[:300]}
+                issue = getattr(exc, 'audio_issue', None)
+                if name == 'audio' and issue in ('input', 'output', 'microphone', 'profile', 'jack'):
+                    result['audioIssue'] = issue
             job['results'][name]=result;atomic(STATE/'job.json',job)
         job.update(phase='finished',finished=time.time());atomic(STATE/'job.json',job)
 

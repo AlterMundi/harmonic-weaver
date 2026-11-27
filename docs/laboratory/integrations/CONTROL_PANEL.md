@@ -257,6 +257,26 @@ next component start. A new tmux session receives the selected launch
 environment explicitly, including the desktop audio runtime path. Profile
 editing does not start or reconnect an instrument.
 
+Before a stopped Linux Spatializer starts, the receiver checks that the
+selected JACK input, stereo outputs and optional microphone are present.
+An unavailable connection produces a specific status in the native
+Holodeck table and the web operator view. Correct the connection or
+station profile, then choose **Reintentar**. Reopening a table with a
+failed attempt shows the same status without starting another process.
+If the audio service already runs, the operator can prepare its controls
+separately using the current service.
+
+An isolated startup through the native Three.js table, the protected
+gateway and the fixed agent reproduced both missing-input and
+missing-microphone failures before any process started. After two explicit
+retries with the selected terminals present, the launcher started the
+disposable audio and projection services and the table rendered their
+A2UI controls. Reopening reused them. The operator's typed start action
+also restored just the projection when the audio service was running.
+This verifies the control path with synthetic JACK terminals and
+loopback service responses. Legion's device path remains unqualified.
+The matched Beacon Spatializer helper is `86713ee`.
+
 The Linux Spatializer projection asks its own routing helper to observe
 the selected JACK links. The table displays the selected input, stereo
 outputs and optional microphone separately from OSC engine readiness.

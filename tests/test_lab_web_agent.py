@@ -180,3 +180,26 @@ class AgentTests(unittest.TestCase):
             connect.return_value.request.assert_called_once_with(
                 "GET", f"/api/a2ui/spatializer/takes/{request['take']}/{request['edition']}")
             self.assertEqual(output.getvalue().split(b"\n", 1)[1], b"wav")
+
+    def test_failed_spatializer_preflight_is_retained_without_opening_the_projection(self):
+        class AudioIssue(RuntimeError):
+            audio_issue = "microphone"
+
+        ensure = unittest.mock.Mock(side_effect=AudioIssue("Selected mic missing"))
+        projection = unittest.mock.Mock()
+        module = types.SimpleNamespace(configuration=lambda _: {"audio": True}, ensure_component=ensure,
+                                       ensure_spatializer_projection=projection)
+        with tempfile.TemporaryDirectory() as td, patch.object(a, "STATE", Path(td)), patch.object(a, "launcher", return_value=module):
+            a.worker("test", ["audio"], "spatializer")
+            job = json.loads((Path(td) / "job.json").read_text())
+            self.assertEqual(job["phase"], "finished")
+            self.assertEqual(job["results"]["audio"]["audioIssue"], "microphone")
+            projection.assert_not_called()
+
+    def test_only_audio_admits_spatializer_projection_worker(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(a, "STATE", Path(td)), patch.object(a.subprocess, "Popen") as spawn:
+            for service in ("all", "guitar", "body", "router"):
+                with self.assertRaises(ValueError):
+                    a.dispatch({"op": "start", "service": service, "id": "fixture", "projection": "spatializer"})
+            spawn.assert_not_called()
+            self.assertFalse((Path(td) / "job.json").exists())

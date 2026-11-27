@@ -74,3 +74,26 @@ class LocalDesktopTests(unittest.TestCase):
             self.assertEqual(argv, ["env", "BEACON_OUTPUT_TARGET=both",
                                     "BEACON_VOICE_INPUT_PORT=R24 Analog:channel 2", "XDG_RUNTIME_DIR=/run/user/1000",
                                     str(entry), "--guitar-lab", "--spatializer-projection-only"])
+
+    def test_supported_preflight_distinguishes_missing_input_from_an_unavailable_probe(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as td, patch.object(module.Path, "home", return_value=Path(td)), \
+                patch.object(module.platform, "system", return_value="Linux"), \
+                patch.dict(module.os.environ, {"BEACON_OUTPUT_TARGET": "internal"}, clear=True):
+            routes = Path(td) / "Projects/beacon-spatial/beacon_routes.py"
+            routes.parent.mkdir(parents=True)
+            routes.touch()
+            with patch.object(module.subprocess, "run", return_value=SimpleNamespace(stdout='{"ready":false,"issue":"input"}')) as run:
+                with self.assertRaises(module.SpatializerAudioError) as missing:
+                    module.check_spatializer_audio()
+                self.assertEqual(missing.exception.audio_issue, "input")
+                self.assertEqual(run.call_args.args[0][-3:], ["--output", "internal", "--preflight"])
+            with patch.object(module.subprocess, "run", side_effect=module.subprocess.TimeoutExpired("probe", 5)):
+                with self.assertRaises(module.SpatializerAudioError) as unavailable:
+                    module.check_spatializer_audio()
+                self.assertEqual(unavailable.exception.audio_issue, "jack")
+            with patch.object(module.subprocess, "run", side_effect=module.subprocess.CalledProcessError(
+                2, "probe", stderr="beacon_routes.py: error: unrecognized arguments: --preflight",
+            )):
+                module.check_spatializer_audio()

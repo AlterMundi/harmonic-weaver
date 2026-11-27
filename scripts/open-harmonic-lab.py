@@ -4,10 +4,12 @@ import argparse
 import fcntl
 import json
 import os
+import platform
 from pathlib import Path
 import shlex
 import socket
 import subprocess
+import sys
 import time
 from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler
@@ -60,13 +62,56 @@ def desktop_audio_environment():
         pass
 
 
+SPATIALIZER_AUDIO_ERRORS = {
+    'input': 'La entrada de audio seleccionada no está disponible. Revisá su conexión y reintentá.',
+    'output': 'La salida de audio seleccionada no está disponible. Revisá su conexión y reintentá.',
+    'microphone': 'El micrófono seleccionado no está disponible. Revisá su conexión y reintentá.',
+    'profile': 'Completá la selección de entrada y salidas de audio en esta estación.',
+    'jack': 'El sistema de audio de esta estación no está disponible. Revisalo y reintentá.',
+}
+
+
+class SpatializerAudioError(RuntimeError):
+    def __init__(self, issue):
+        self.audio_issue = issue
+        super().__init__(SPATIALIZER_AUDIO_ERRORS[issue])
+
+
+def check_spatializer_audio():
+    if platform.system() != 'Linux':
+        return
+    routes = Path.home() / 'Projects/beacon-spatial/beacon_routes.py'
+    output = os.environ.get('BEACON_OUTPUT_TARGET', 'r24')
+    if output not in {'r24', 'internal', 'both'}:
+        raise SpatializerAudioError('profile')
+    # The maintained route owner inspects only its required terminals.
+    # An older checkout retains its established launcher behavior.
+    if not routes.is_file():
+        return
+    try:
+        result = subprocess.run([sys.executable, str(routes), '--output', output, '--preflight'],
+                                capture_output=True, check=True, text=True, timeout=5)
+        state = json.loads(result.stdout)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == 2 and "unrecognized arguments: --preflight" in (exc.stderr or ""):
+            return  # Older route helper, before terminal preflight was added.
+        raise SpatializerAudioError('jack') from None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        raise SpatializerAudioError('jack') from None
+    if state == {"ready": True}:
+        return
+    if isinstance(state, dict) and state.get('ready') is False and state.get('issue') in SPATIALIZER_AUDIO_ERRORS:
+        raise SpatializerAudioError(state['issue'])
+    raise SpatializerAudioError('jack')
+
+
 def ensure_component(kind):
     if kind=='router':
         return ensure_router()
     desktop_audio_environment()
     if kind=='audio':
         return ensure_lab_session(5050,'harmonic-lab',['--no-guitar-controller'],60,
-                                  lambda:component_ready(5050,'Spatializer'))
+                                  lambda:component_ready(5050,'Spatializer'), pre_start=check_spatializer_audio)
     return ensure_lab_session(8765,'harmonic-lab-body',['--body-only'],200,
                               lambda:component_ready(8765,'Weaver'))
 
@@ -118,7 +163,7 @@ PROFILE_AUDIO_ENV = {
 }
 
 
-def ensure_lab_session(port,session,flags,seconds,ready_check):
+def ensure_lab_session(port,session,flags,seconds,ready_check, *, pre_start=None):
     if ready_check():return 'reused'
     checkout=Path.home()/'Projects/harmonic-weaver'
     entry=checkout/'scripts/start-live-stack.sh'
@@ -126,6 +171,8 @@ def ensure_lab_session(port,session,flags,seconds,ready_check):
     if subprocess.run(['tmux','has-session','-t','='+session],capture_output=True,timeout=4).returncode:
         with socket.socket() as sock:
             if sock.connect_ex(('127.0.0.1',port))==0:raise RuntimeError('La interfaz está ocupada por otra aplicación')
+        if pre_start is not None:
+            pre_start()
         # A running tmux server can have a different environment from its SSH client.
         selected_env = [f'{key}={os.environ[key]}' for key in sorted(PROFILE_AUDIO_ENV | {'XDG_RUNTIME_DIR'})
                         if key in os.environ]

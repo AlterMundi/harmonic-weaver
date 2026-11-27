@@ -49,7 +49,11 @@ function showStationState(h,s){
   notice(h.job.services.includes(stationService)?'Preparando '+stationLabel+'…':'El equipo está preparando otro instrumento.');return;
  }
  if(stationFailed(h)){
-  if(projectedSurface==='spatializer'&&s.status==='ready'&&h.job.results?.audio?.projection==='failed'){
+  const audioFailure=h.job.results?.audio;
+  if(projectedSurface==='spatializer'&&['input','output','microphone','profile','jack'].includes(audioFailure?.audioIssue)){
+   notice(audioFailure.message);return;
+  }
+  if(projectedSurface==='spatializer'&&s.status==='ready'&&audioFailure?.projection==='failed'){
    notice('Spatializer está abierto, pero sus controles no están disponibles. Revisá el audio de esta estación y reintentá.');return;
   }
   notice('No se pudo preparar '+stationLabel+'. '+(canStartStation(h,s)?
