@@ -33,6 +33,13 @@ ready HarMoCAP surface without sending a start or action. The failure
 journey was tested with controlled status responses. The rollback is
 `f44419afaa13`.
 
+The Weaver preset library is qualified with a disposable Lab and the
+Holodeck renderer. Applying a versioned preset in Weaver appeared in
+the web Shaper surface. A named copy appeared in the native preset list
+without replacing the applied configuration. The receiving patch is
+prepared. The active Legion session was left in use, so the preset library
+is pending installation and live acceptance.
+
 ## Existing services, one receiving writer
 
 The Home HTTP service uses its existing deployment capability and access checks;

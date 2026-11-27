@@ -436,6 +436,23 @@ class LaboratoryRuntime:
                 preset.calibration = self.calibration_snapshot()
             return self.store.save(preset, overwrite=overwrite)
 
+    def _expect_preset_body(self, source_revision, person_id, calibration_id):
+        if source_revision != self.source_revision:
+            raise RevisionConflict("La fuente de movimiento cambió.")
+        if (person_id != self.person_id
+                or calibration_id != (self.calibration.id if self.calibration else None)):
+            raise RevisionConflict("La persona o su calibración cambió.")
+
+    def save_preset_copy(self, name, expected_revision, *, source_revision, person_id, calibration_id):
+        with self._source_lock, self._lock:
+            self._expect_preset_body(source_revision, person_id, calibration_id)
+            return self.store.save_preset_copy(name, expected_revision, calibration=self.calibration_snapshot())
+
+    def apply_saved_preset(self, preset, expected_revision, calibration_policy, *, source_revision, person_id, calibration_id):
+        with self._source_lock, self._lock:
+            self._expect_preset_body(source_revision, person_id, calibration_id)
+            return self.apply_preset(preset, expected_revision, calibration_policy)
+
     def apply_preset(self, preset, expected_revision, calibration_policy="auto"):
         with self._lock:
             saved = preset.calibration

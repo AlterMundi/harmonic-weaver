@@ -5,7 +5,7 @@ import math
 from pydantic import Field
 
 from ..drivers.spatializer import SPATIALIZER_CONTROLS
-from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number, Preset
+from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Identifier, Number, Preset
 from .store import RevisionConflict, SessionStore
 
 
@@ -42,6 +42,24 @@ class SetOutputGain(RevisionTarget):
 
 class History(RevisionTarget):
     action: Literal["undo", "redo"]
+
+
+class PresetTarget(RevisionTarget):
+    source_revision: int | None = Field(ge=0)
+    person_id: str | None = Field(max_length=128)
+    calibration_id: str | None = Field(max_length=128)
+
+
+class ApplySavedPreset(PresetTarget):
+    action: Literal["applySavedPreset"] = "applySavedPreset"
+    preset_id: Identifier
+    preset_version: str = Field(pattern=r"^[a-f0-9]{64}$")
+    calibration_policy: Literal["auto", "current", "saved"]
+
+
+class SavePresetCopy(PresetTarget):
+    action: Literal["savePresetCopy"] = "savePresetCopy"
+    name: str = Field(min_length=1, max_length=100)
 
 
 class VideoTarget(SessionTarget):
@@ -142,7 +160,7 @@ class SetFaceFundamental(RevisionTarget):
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson |
-                    StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport,
+                    StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport | ApplySavedPreset | SavePresetCopy,
                     Field(discriminator="action")]
 
 
@@ -181,6 +199,8 @@ def controls_state(state):
         "can_undo": state["can_undo"],
         "can_redo": state["can_redo"],
         "source_revision": (state.get("source") or {}).get("revision"),
+        "person_id": (state.get("runtime") or {}).get("person_id"),
+        "calibration_id": (state.get("calibration") or {}).get("id"),
         "camera_tracking": (state.get("runtime") or {}).get("camera_tracking"),
         "video": video_target(state),
     }
@@ -189,6 +209,17 @@ def controls_state(state):
 def apply_control(store: SessionStore, command: Command, runtime=None, *, host_camera=None, capture=None, exports=None):
     if command.session_id != store.state.session_id:
         raise RevisionConflict("La sesión de laboratorio cambió.")
+    if isinstance(command, PresetTarget):
+        body = dict(source_revision=command.source_revision, person_id=command.person_id,
+                    calibration_id=command.calibration_id)
+        if isinstance(command, SavePresetCopy):
+            if runtime is not None:
+                return runtime.save_preset_copy(command.name, command.revision, **body)
+            return store.save_preset_copy(command.name, command.revision)
+        preset = store.load(command.preset_id, expected_version=command.preset_version)
+        if runtime is not None:
+            return runtime.apply_saved_preset(preset, command.revision, command.calibration_policy, **body)
+        return store.edit(preset, command.revision, reason="preset_apply")
     if isinstance(command, (PrepareTakePreview, CancelTakeExport)):
         if capture is None or exports is None:
             raise ValueError("La preparación de video no está disponible.")

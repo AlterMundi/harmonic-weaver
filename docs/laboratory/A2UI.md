@@ -112,6 +112,15 @@ access must go through the receiving application's existing grants. The
 preview is loopback-only and does not establish a broader grant or locate
 another actor's current view automatically.
 
+Weaver's A2UI library reads saved preset names, IDs and content versions.
+`applySavedPreset` applies the selected version through the Lab's existing
+preset writer. It checks the active configuration revision and observed
+source, person and calibration before changing the instrument. The current
+calibration is the default when a person is selected. The other native
+calibration policies remain explicit choices. `savePresetCopy` saves the
+committed settings and active calibration under a new name. It preserves
+the currently applied preset and rejects a name already in use.
+
 ## Protocol and renderer
 
 The service sends A2UI 1.0 envelopes with the canonical Basic catalog.

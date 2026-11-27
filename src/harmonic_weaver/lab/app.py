@@ -459,6 +459,7 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
     def current_controls():
         state = snapshot()
         result = controls_state(state)
+        result["saved_presets"] = session.preset_choices()
         if host_camera is not None:
             result["host_camera"] = host_camera.projection(state["source"])
         if runtime is not None and state["source"].get("kind") != "camera":

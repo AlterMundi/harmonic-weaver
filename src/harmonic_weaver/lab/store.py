@@ -9,8 +9,11 @@ import sqlite3
 import threading
 import time
 from typing import Callable
+from uuid import uuid4
 
 from .contracts import FACE_HOME_HZ, Calibration, Preset, SessionEvent, SessionState
+
+_CONFIGURATION_CALIBRATION = object()
 
 
 class RevisionConflict(ValueError):
@@ -76,6 +79,7 @@ class SessionStore:
         self.state = SessionState(desired_revision=revision)
         self._undo: list[Preset] = []
         self._redo: list[Preset] = []
+        self._preset_choices = None
 
     def _prepare(self, preset):
         validate_macros(preset)
@@ -245,9 +249,22 @@ class SessionStore:
                        for row in self._db.execute("SELECT payload FROM presets ORDER BY id")]
             return sorted(presets, key=lambda p: (not p["favorite"], p["name"].casefold()))
 
-    def save(self, preset: Preset, *, overwrite=False):
+    def preset_choices(self):
+        with self._lock:
+            if self._preset_choices is None:
+                choices = []
+                for ident, payload in self._db.execute("SELECT id,payload FROM presets ORDER BY id"):
+                    preset = json.loads(payload)
+                    choices.append({"id": ident, "version": sha256(payload.encode()).hexdigest(),
+                                    "name": preset["name"], "favorite": preset.get("favorite", False)})
+                self._preset_choices = sorted(choices, key=lambda p: (not p["favorite"], p["name"].casefold()))
+            return [choice.copy() for choice in self._preset_choices[:64]]
+
+    def save(self, preset: Preset, *, overwrite=False, expected_revision=None):
         self._prepare(preset)
         with self._lock, self._db:
+            if expected_revision is not None and expected_revision != self.state.desired_revision:
+                raise RevisionConflict("La configuración cambió antes de guardar el preset.")
             name = preset.name.strip().casefold()
             matching = []
             for ident,payload in self._db.execute("SELECT id,payload FROM presets"):
@@ -271,11 +288,26 @@ class SessionStore:
                              (preset.id, preset.model_dump_json()))
             self._event("preset_save", {"preset_id": preset.id, "name": preset.name,
                 "calibration": preset.calibration.model_dump() if preset.calibration else None})
+            self._preset_choices = None
         return preset.model_dump()
 
-    def load(self, preset_id):
+    def save_preset_copy(self, name, expected_revision, *, calibration=_CONFIGURATION_CALIBRATION):
+        name = name.strip()
+        if not name:
+            raise ValueError("Escribí un nombre para el preset.")
+        preset, revision, _ = self.configuration()
+        if revision != expected_revision:
+            raise RevisionConflict("La configuración cambió antes de guardar el preset.")
+        copy = preset.model_copy(update={"id": uuid4().hex, "name": name, "favorite": False})
+        if calibration is not _CONFIGURATION_CALIBRATION:
+            copy.calibration = calibration
+        return self.save(copy, expected_revision=expected_revision)
+
+    def load(self, preset_id, *, expected_version=None):
         with self._lock:
             row = self._db.execute("SELECT payload FROM presets WHERE id=?", (preset_id,)).fetchone()
+        if expected_version is not None and (row is None or sha256(row[0].encode()).hexdigest() != expected_version):
+            raise RevisionConflict("El preset guardado cambió en otra interfaz.")
         if row is None:
             raise KeyError(preset_id)
         return Preset.model_validate_json(row[0])

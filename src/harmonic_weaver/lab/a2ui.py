@@ -12,6 +12,7 @@ from .controls import (
     CalibrateVideo, History, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
+    ApplySavedPreset, SavePresetCopy,
     SpatializerChange, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
@@ -34,6 +35,23 @@ class ActionContext(Contract):
     gain: Number | None = Field(default=None, ge=0, le=4)
     control: Literal["muted", "solo"] | None = None
     enabled: bool | None = None
+
+
+class PresetContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0, strict=True)
+    sourceRevision: int = Field(ge=-1, strict=True)
+    personId: str = Field(max_length=128)
+    calibrationId: str = Field(max_length=128)
+
+
+class ApplyPresetContext(PresetContext):
+    selection: list[str] = Field(min_length=1, max_length=1)
+    policy: list[Literal["auto", "current", "saved"]] = Field(min_length=1, max_length=1)
+
+
+class CopyPresetContext(PresetContext):
+    name: str = Field(min_length=1, max_length=100)
 
 
 class VideoSessionContext(Contract):
@@ -119,11 +137,12 @@ class Action(Contract):
     name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
                   "startHostCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
-                  "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport", "openSavedVideo"]
+                  "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport", "openSavedVideo",
+                  "applySavedPreset", "savePresetCopy"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
-    context: (ActionContext | VideoContext | SeekContext | PersonContext | CalibrationContext |
+    context: (ActionContext | ApplyPresetContext | CopyPresetContext | VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | PrepareTakeContext | CancelExportContext |
               SavedVideoContext | SourceContext)
@@ -545,7 +564,50 @@ def tracking_surface(state, tracked_sources, saved_videos, camera, capture):
     return data, components
 
 
-def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), saved_videos=(), camera=None, capture=None):
+def preset_controls(controls, presets):
+    revision = controls["source_revision"]
+    person = controls["person_id"]
+    options = [{"label": p["name"], "value": f'{p["id"]}:{p["version"]}'} for p in presets]
+    selected = next((option["value"] for option, preset in zip(options, presets)
+                     if preset["id"] == controls["preset_id"]), None)
+    data = {"presetSourceRevision": revision if revision is not None else -1,
+            "presetPerson": person or "", "presetCalibrationId": controls["calibration_id"] or "",
+            "presetCopyName": "", "presetSelection": [selected] if selected else [],
+            "presetCalibrationPolicy": ["current" if person else "auto"]}
+    target = {"sourceRevision": path("presetSourceRevision"), "personId": path("presetPerson"),
+              "calibrationId": path("presetCalibrationId")}
+    children = ["preset_library_title"]
+    section = [
+        {"id": "preset_library", "component": "Column", "children": children},
+        {"id": "preset_library_title", "component": "Text", "text": "Configuraciones guardadas"},
+    ]
+    if options:
+        children.append("preset_choice")
+        section.append({"id": "preset_choice", "component": "ChoicePicker", "label": "Preset guardado",
+                        "variant": "mutuallyExclusive", "value": path("presetSelection"), "options": options})
+        if person:
+            children.append("preset_calibration_policy")
+            section.append({"id": "preset_calibration_policy", "component": "ChoicePicker", "label": "Calibración",
+                            "variant": "mutuallyExclusive", "value": path("presetCalibrationPolicy"),
+                            "options": [{"label": "Conservar la actual", "value": "current"},
+                                        {"label": "Usar la del preset si coincide", "value": "auto"},
+                                        {"label": "Traer la calibración guardada", "value": "saved"}]})
+        children.append("apply_saved_preset")
+        section.extend(button("apply_saved_preset", "Aplicar preset", "applySavedPreset", **target,
+                              selection=path("presetSelection"),
+                              policy=path("presetCalibrationPolicy") if person else ["auto"]))
+    children.extend(["preset_copy_name", "save_preset_copy"])
+    section.extend([
+        {"id": "preset_copy_name", "component": "TextField", "label": "Nombre de la copia",
+         "variant": "shortText", "value": path("presetCopyName")},
+        *button("save_preset_copy", "Guardar copia de los ajustes aplicados", "savePresetCopy",
+                **target, name=path("presetCopyName")),
+    ])
+    return data, section
+
+
+def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), saved_videos=(), camera=None,
+            capture=None, presets=()):
     if surface_id == "harmocap":
         return tracking_surface(state, tracked_sources, saved_videos, camera, capture)
     controls = controls_state(state)
@@ -622,6 +684,10 @@ def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), 
         data["video"], video_components = video_control(controls["video"])
         components[0]["children"].append("video_transport")
         components.extend(video_components)
+    preset_data, library = preset_controls(controls, presets)
+    data.update(preset_data)
+    components[0]["children"].append("preset_library")
+    components.extend(library)
     return data, components
 
 
@@ -636,6 +702,17 @@ def domain_command(action: Action):
     context = action.context
     target = {"session_id": context.sessionId}
     pair = action.name, action.sourceComponentId
+    if isinstance(context, PresetContext):
+        target.update(revision=context.revision, source_revision=None if context.sourceRevision == -1 else context.sourceRevision,
+                      person_id=context.personId or None, calibration_id=context.calibrationId or None)
+        if pair == ("applySavedPreset", "apply_saved_preset") and isinstance(context, ApplyPresetContext):
+            preset_id, separator, version = context.selection[0].partition(":")
+            if not separator:
+                raise ValueError("Elegí un preset guardado.")
+            return ApplySavedPreset(**target, preset_id=preset_id, preset_version=version, calibration_policy=context.policy[0])
+        if pair == ("savePresetCopy", "save_preset_copy") and isinstance(context, CopyPresetContext):
+            return SavePresetCopy(**target, name=context.name)
+        raise ValueError("El control no corresponde a la biblioteca de presets.")
     if pair == ("prepareTakePreview", "prepare_preview") and isinstance(context, PrepareTakeContext):
         return PrepareTakePreview(**target, take_id=context.selectedTake[0], previous_export_id=context.previousExportId or None)
     if pair == ("cancelTakeExport", "cancel_export") and isinstance(context, CancelExportContext):
@@ -855,7 +932,9 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                 if exports is not None and surface_id == "harmocap":
                     recording["takes"] = capture.recent_takes()
                     recording["export"] = exports.projection(take["id"] for take in recording["takes"])
-            return surface(state, surface_id, tracked_sources=choices, saved_videos=saved, camera=camera, capture=recording)
+            presets = store.preset_choices() if surface_id == "weaver" else ()
+            return surface(state, surface_id, tracked_sources=choices, saved_videos=saved,
+                           camera=camera, capture=recording, presets=presets)
 
         @endpoints.get(f"/{surface_id}")
         def read_surface():

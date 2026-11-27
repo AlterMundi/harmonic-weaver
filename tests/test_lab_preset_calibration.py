@@ -111,6 +111,28 @@ def test_apply_before_opening_source_keeps_saved_calibration_pending(instrument)
     assert waiting.calibration==accepted and waiting.model.scale==accepted.torso_scale
 
 
+def test_typed_preset_operations_bind_the_observed_body_and_shared_revision(instrument):
+    from harmonic_weaver.lab.controls import ApplySavedPreset, SavePresetCopy, apply_control
+    store, runtime = instrument
+    calibration = runtime.calibration_snapshot()
+    saved = Preset(name="Otra toma", master=.35, calibration=calibration.model_copy(update={"source_id": "otro"}))
+    store.save(saved)
+    choice, = store.preset_choices()
+    target = dict(session_id=store.state.session_id, revision=0, source_revision=runtime.source_revision,
+                  person_id=runtime.person_id, calibration_id=calibration.id)
+    action = ApplySavedPreset(**target, preset_id=saved.id, preset_version=choice["version"],
+                              calibration_policy="current")
+    with pytest.raises(RevisionConflict):
+        apply_control(store, action.model_copy(update={"person_id": "otro"}), runtime)
+    assert store.state.desired_revision == 0
+    apply_control(store, action, runtime)
+    assert runtime.calibration == calibration
+    assert store.preset.master == .35 and store.state.desired_revision == 1
+    copy = apply_control(store, SavePresetCopy(**{**target, "revision": 1}, name="Copia con escala"), runtime)
+    assert copy["calibration"] == calibration.model_dump()
+    assert store.preset.id == saved.id and copy["id"] != saved.id
+
+
 def test_api_roundtrip_save_apply_and_conflicting_names_are_explicit(tmp_path):
     with TestClient(create_app(tmp_path),base_url='http://127.0.0.1') as client:
         cal=Calibration(source_id='source',person_id='right',stream_id='generation',

@@ -78,6 +78,50 @@ def test_a2ui_uses_the_ordinary_weaver_preset_and_history(tmp_path):
         assert client.get("/api/state").json()["preset"]["master"] == 0.61
 
 
+def test_preset_library_shares_native_choices_and_saves_a_copy(tmp_path):
+    from harmonic_weaver.lab.contracts import Preset
+
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        saved = Preset(name="Ensayo", master=.45)
+        assert client.post("/api/presets", json=saved.model_dump()).status_code == 200
+
+        def view():
+            return client.get("/api/a2ui/weaver").json()[0]["createSurface"]
+
+        def send(operation, component, revision, **context):
+            session = client.get("/api/lab/controls").json()["session_id"]
+            return client.post("/api/a2ui/weaver/actions", json={"version": "1.0", "action": {
+                "name": operation, "sourceComponentId": component, "surfaceId": "weaver",
+                "timestamp": "2026-11-27T00:00:00Z",
+                "context": {"sessionId": session, "revision": revision, "sourceRevision": -1,
+                            "personId": "", "calibrationId": "", **context}}})
+
+        def selection():
+            picker = next(item for item in view()["components"] if item["id"] == "preset_choice")
+            return [entry["value"] for entry in picker["options"] if entry["label"] == "Ensayo"]
+
+        previous = selection()
+        changed = saved.model_copy(update={"master": .32})
+        assert client.post("/api/presets?overwrite=true", json=changed.model_dump()).status_code == 200
+        revision = view()["dataModel"]["revision"]
+        assert send("applySavedPreset", "apply_saved_preset", revision, selection=previous, policy=["auto"]).status_code == 409
+        applied = send("applySavedPreset", "apply_saved_preset", revision, selection=selection(), policy=["auto"])
+        assert applied.status_code == 200
+        shaper = client.get("/api/a2ui/shaper").json()[0]["createSurface"]["dataModel"]
+        assert shaper["preset"] == "Ensayo"
+        assert client.get("/api/state").json()["preset"]["master"] == .32
+
+        assert send("savePresetCopy", "save_preset_copy", revision, name="Copia").status_code == 409
+        assert send("savePresetCopy", "save_preset_copy", revision + 1, name="Copia").status_code == 200
+        assert send("savePresetCopy", "save_preset_copy", revision + 1, name="Copia").status_code == 422
+        copies = client.get("/api/presets").json()
+        assert {preset["name"] for preset in copies} == {"Ensayo", "Copia"}
+        copy, = (preset for preset in copies if preset["name"] == "Copia")
+        assert copy["id"] != saved.id and copy["master"] == .32
+        assert view()["dataModel"]["preset"] == "Ensayo"
+        assert {row["name"] for row in client.get("/api/lab/controls").json()["saved_presets"]} == {"Ensayo", "Copia"}
+
+
 def test_spatializer_readback_uses_its_loopback_osc_contract(tmp_path):
     import socket
     from concurrent.futures import ThreadPoolExecutor
