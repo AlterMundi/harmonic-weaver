@@ -11,14 +11,15 @@ from pydantic import AwareDatetime, Field
 from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
 from .controls import (
-    History, SetFaceFundamental, SetMaster, SetVideoPlaying, SetVoiceGain,
+    History, SeekVideo, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
+    SetVideoPlaying, SetVoiceGain, SetVoiceSwitch,
     SpatializerChange, apply_control, controls_state, spatializer_controls,
 )
 from .store import RevisionConflict, SessionStore
 
 CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
 SURFACE = "weaver"
-OPERATIONS = {"apply_master": "setMaster", "undo": "undo", "redo": "redo"}
+OPERATIONS = {"apply_master": "setMaster", "apply_output": "setOutputGain", "undo": "undo", "redo": "redo"}
 
 
 class ActionContext(Contract):
@@ -26,23 +27,38 @@ class ActionContext(Contract):
     revision: int = Field(ge=0, strict=True)
     master: Number | None = Field(default=None, ge=0, le=1)
     voice: int | None = Field(default=None, ge=1, le=32)
-    gain: Number | None = Field(default=None, ge=0, le=2)
+    gain: Number | None = Field(default=None, ge=0, le=4)
+    control: Literal["muted", "solo"] | None = None
+    enabled: bool | None = None
 
 
-class VideoContext(Contract):
+class VideoSessionContext(Contract):
     sessionId: str = Field(min_length=1, max_length=128)
     jobId: str = Field(min_length=1, max_length=128)
     generation: str = Field(min_length=1, max_length=128)
     epoch: int = Field(ge=0)
+
+
+class VideoContext(VideoSessionContext):
     playing: bool
 
 
+class SeekContext(VideoSessionContext):
+    positionS: Number = Field(ge=0)
+
+
+class PersonContext(VideoSessionContext):
+    person: list[str] = Field(min_length=1, max_length=1)
+    previousPersonId: str = Field(max_length=128)
+
+
 class Action(Contract):
-    name: Literal["setMaster", "setVoiceGain", "undo", "redo", "setVideoPlaying"]
+    name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
+                  "setVideoPlaying", "seekVideo", "selectVideoPerson"]
     surfaceId: Literal["weaver"]
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
-    context: ActionContext | VideoContext
+    context: ActionContext | VideoContext | SeekContext | PersonContext
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -148,13 +164,19 @@ def voice_controls(voices):
         slider = f"gain_{voice_id}"
         apply = f"apply_gain_{voice_id}"
         rows.append(key)
-        data[key] = {"gain": voice["gain"], "label": f"Ganancia · {voice['label']}"}
+        data[key] = {"gain": voice["gain"], "label": f"Ganancia · {voice['label']}",
+                     "muted": voice["muted"], "solo": voice["solo"]}
+        switches = [f"{control}_{voice_id}" for control in ("muted", "solo")]
         components.extend([
-            {"id": key, "component": "Column", "children": [slider, apply]},
+            {"id": key, "component": "Column", "children": [slider, apply, *switches]},
             {"id": slider, "component": "Slider", "label": path(f"voices/{key}/label"),
              "min": 0, "max": 2, "steps": 200, "value": path(f"voices/{key}/gain")},
             *button(apply, f"Aplicar ganancia · {voice['label']}", "setVoiceGain", voice=voice_id,
                     gain=path(f"voices/{key}/gain")),
+            *button(switches[0], f"{'Activar' if voice['muted'] else 'Silenciar'} · {voice['label']}",
+                    "setVoiceSwitch", voice=voice_id, control="muted", enabled=not voice["muted"]),
+            *button(switches[1], f"{'Quitar solo' if voice['solo'] else 'Solo'} · {voice['label']}",
+                    "setVoiceSwitch", voice=voice_id, control="solo", enabled=not voice["solo"]),
         ])
     return data, [{"id": "voice_gains", "component": "Column", "children": rows}, *components]
 
@@ -163,13 +185,36 @@ def video_control(video):
     playing = video["playing"]
     data = {"jobId": video["job_id"], "generation": video["generation"], "epoch": video["epoch"],
             "playing": playing, "status": "Video en reproducción" if playing else "Video en pausa"}
+    target = {"sessionId": path("sessionId"), "jobId": path("video/jobId"),
+              "generation": path("video/generation"), "epoch": path("video/epoch")}
     components = [
         {"id": "video_transport", "component": "Column", "children": ["video_status", "toggle_video"]},
         {"id": "video_status", "component": "Text", "text": path("video/status")},
         *button("toggle_video", "Pausar video" if playing else "Reproducir video", "setVideoPlaying",
-                revision=False, sessionId=path("sessionId"), jobId=path("video/jobId"),
-                generation=path("video/generation"), epoch=path("video/epoch"), playing=not playing),
+                revision=False, **target, playing=not playing),
     ]
+    if video["duration_s"] > 0:
+        duration = video["duration_s"]
+        data["seekToS"] = min(duration, video["position_s"])
+        components[0]["children"].extend(["video_seek", "apply_seek"])
+        components.extend([
+            {"id": "video_seek", "component": "Slider", "label": "Posición del video (s)",
+             "min": 0, "max": duration, "steps": max(1, round(duration * 10)), "value": path("video/seekToS")},
+            *button("apply_seek", "Ir a la posición", "seekVideo", revision=False,
+                    **target, positionS=path("video/seekToS")),
+        ])
+    if video["person_ids"]:
+        current = video["person_id"]
+        data.update(personId=current or "", person=[current] if current in video["person_ids"] else [])
+        components[0]["children"].extend(["video_person", "apply_person"])
+        components.extend([
+            {"id": "video_person", "component": "ChoicePicker", "label": "Persona que guía el instrumento",
+             "variant": "mutuallyExclusive", "value": path("video/person"),
+             "options": [{"label": f"Persona {index}", "value": value}
+                         for index, value in enumerate(video["person_ids"], 1)]},
+            *button("apply_person", "Aplicar persona", "selectVideoPerson", revision=False,
+                    **target, person=path("video/person"), previousPersonId=path("video/personId")),
+        ])
     return data, components
 
 
@@ -184,6 +229,7 @@ def surface(state):
         "preset": controls["preset_name"],
         "fundamental": f"Fundamental · {controls['fundamental_hz']:g} Hz",
         "master": controls["master"],
+        "outputGain": controls["output_gain"],
         "fundamentalHz": controls["fundamental_hz"],
         "voices": voices,
         "revision": controls["revision"],
@@ -198,7 +244,8 @@ def surface(state):
     ]
     components = [
         {"id": "root", "component": "Column",
-         "children": ["preset", "fundamental", "master", "actions", "body", "audio", "voice_gains"]},
+         "children": ["preset", "fundamental", "master", "actions", "body", "audio",
+                      "output_gain", "apply_output", "voice_gains"]},
         {"id": "preset", "component": "Text", "text": path("preset")},
         {"id": "fundamental", "component": "Text", "text": path("fundamental")},
         {"id": "master", "component": "Slider", "label": "Volumen maestro",
@@ -209,6 +256,9 @@ def surface(state):
         *button("redo", "Rehacer"),
         {"id": "body", "component": "Text", "text": path("body")},
         {"id": "audio", "component": "Text", "text": path("audio")},
+        {"id": "output_gain", "component": "Slider", "label": "Nivel de salida · Shaper",
+         "min": 0, "max": 4, "steps": 400, "value": path("outputGain")},
+        *button("apply_output", "Aplicar nivel de salida", gain=path("outputGain")),
         *voice_components,
     ]
     if controls["video"] is not None:
@@ -229,26 +279,38 @@ def update_messages(state):
 def domain_command(action: Action):
     context = action.context
     target = {"session_id": context.sessionId}
-    if action.name == "setVideoPlaying":
-        if action.sourceComponentId != "toggle_video" or not isinstance(context, VideoContext):
-            raise ValueError("Este control requiere una fuente de video lista.")
-        return SetVideoPlaying(**target, job_id=context.jobId, generation=context.generation,
-                               epoch=context.epoch, playing=context.playing)
+    if isinstance(context, VideoSessionContext):
+        target.update(job_id=context.jobId, generation=context.generation, epoch=context.epoch)
+        if (action.name, action.sourceComponentId) == ("setVideoPlaying", "toggle_video") and isinstance(context, VideoContext):
+            return SetVideoPlaying(**target, playing=context.playing)
+        if (action.name, action.sourceComponentId) == ("seekVideo", "apply_seek") and isinstance(context, SeekContext):
+            return SeekVideo(**target, position_s=context.positionS)
+        if (action.name, action.sourceComponentId) == ("selectVideoPerson", "apply_person") and isinstance(context, PersonContext):
+            return SelectVideoPerson(**target, person_id=context.person[0], previous_person_id=context.previousPersonId or None)
+        raise ValueError("El control no corresponde al video.")
 
     if not isinstance(context, ActionContext):
         raise ValueError("Falta la revisión del preset.")
     target["revision"] = context.revision
-    values = {field for field in ("master", "voice", "gain") if getattr(context, field) is not None}
+    values = {field for field in ("master", "voice", "gain", "control", "enabled") if getattr(context, field) is not None}
     if action.name == "setVoiceGain":
         if values != {"voice", "gain"} or action.sourceComponentId != f"apply_gain_{context.voice}":
             raise ValueError("El control no corresponde a la voz.")
         return SetVoiceGain(**target, voice=context.voice, gain=context.gain)
+    if action.name == "setVoiceSwitch":
+        if values != {"voice", "control", "enabled"} or action.sourceComponentId != f"{context.control}_{context.voice}":
+            raise ValueError("El control no corresponde a la voz.")
+        return SetVoiceSwitch(**target, voice=context.voice, control=context.control, enabled=context.enabled)
     if OPERATIONS.get(action.sourceComponentId) != action.name:
         raise ValueError("La acción no corresponde al control.")
     if action.name == "setMaster":
         if values != {"master"}:
             raise ValueError("Falta el volumen maestro.")
         return SetMaster(**target, master=context.master)
+    if action.name == "setOutputGain":
+        if values != {"gain"}:
+            raise ValueError("Falta el nivel de salida.")
+        return SetOutputGain(**target, gain=context.gain)
     if values:
         raise ValueError("El historial no recibe valores de control.")
     return History(**target, action=action.name)

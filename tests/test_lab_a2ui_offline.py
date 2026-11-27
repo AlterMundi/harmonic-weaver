@@ -47,7 +47,7 @@ def calibration_replay(path):
             })
 
 
-def test_a2ui_voice_gain_reaches_shaper_offline_pcm(tmp_path):
+def test_a2ui_voice_mix_reaches_shaper_offline_pcm(tmp_path):
     pytest.importorskip("harmonic_shaper", reason="install the selected Shaper checkout to run offline qualification")
     from harmonic_shaper.api import create_app as shaper_app
     from harmonic_shaper.audio_engine import AudioEngine
@@ -69,9 +69,13 @@ def test_a2ui_voice_gain_reaches_shaper_offline_pcm(tmp_path):
             "expected_revision": state["session"]["desired_revision"], "preset": initial.model_dump(),
         }).status_code == 200
         revision = client.get("/api/state").json()["session"]["desired_revision"]
-        tuned = action(client, "setVoiceGain", "apply_gain_1", revision, voice=1, gain=0.0)
+        tuned = action(client, "setVoiceSwitch", "muted_1", revision, voice=1, control="muted", enabled=True)
         assert tuned.status_code == 200
         changed = Preset.model_validate(client.get("/api/state").json()["preset"])
+        assert action(client,"setVoiceSwitch","solo_2",revision+1,voice=2,control="solo",enabled=True).status_code == 200
+        solo = Preset.model_validate(client.get("/api/state").json()["preset"])
+        assert action(client,"setOutputGain","apply_output",revision+2,gain=0.5).status_code == 200
+        output = Preset.model_validate(client.get("/api/state").json()["preset"])
     assert changed.model_dump()["voices"][1:] == initial.model_dump()["voices"][1:]
 
     def render(preset, data):
@@ -102,6 +106,8 @@ def test_a2ui_voice_gain_reaches_shaper_offline_pcm(tmp_path):
 
     original, original_targets, original_first = render(initial, tmp_path / "original")
     adjusted, adjusted_targets, adjusted_first = render(changed, tmp_path / "adjusted")
+    _, solo_targets, _ = render(solo, tmp_path / "solo")
+    _, output_targets, _ = render(output, tmp_path / "output")
     assert original_first and not adjusted_first
     assert np.max(original_targets[:, 0]) > 0
     assert not np.any(adjusted_targets[:, 0])
@@ -110,3 +116,6 @@ def test_a2ui_voice_gain_reaches_shaper_offline_pcm(tmp_path):
     assert np.isfinite(adjusted).all()
     assert np.max(np.abs(adjusted)) > 1e-5
     assert np.max(np.abs(original - adjusted)) > 1e-5
+    np.testing.assert_array_equal(solo_targets[:, 1], adjusted_targets[:, 1])
+    assert not np.any(solo_targets[:, [0, *range(2, solo_targets.shape[1])]])
+    np.testing.assert_allclose(output_targets, solo_targets * 0.5)

@@ -28,16 +28,42 @@ class SetVoiceGain(RevisionTarget):
     gain: Number = Field(ge=0, le=2)
 
 
+class SetVoiceSwitch(RevisionTarget):
+    action: Literal["setVoiceSwitch"] = "setVoiceSwitch"
+    voice: int = Field(ge=1, le=32)
+    control: Literal["muted", "solo"]
+    enabled: bool
+
+
+class SetOutputGain(RevisionTarget):
+    action: Literal["setOutputGain"] = "setOutputGain"
+    gain: Number = Field(ge=0, le=4)
+
+
 class History(RevisionTarget):
     action: Literal["undo", "redo"]
 
 
-class SetVideoPlaying(SessionTarget):
-    action: Literal["setVideoPlaying"] = "setVideoPlaying"
+class VideoTarget(SessionTarget):
     job_id: str = Field(min_length=1, max_length=128)
     generation: str = Field(min_length=1, max_length=128)
     epoch: int = Field(ge=0)
+
+
+class SetVideoPlaying(VideoTarget):
+    action: Literal["setVideoPlaying"] = "setVideoPlaying"
     playing: bool
+
+
+class SeekVideo(VideoTarget):
+    action: Literal["seekVideo"] = "seekVideo"
+    position_s: Number = Field(ge=0)
+
+
+class SelectVideoPerson(VideoTarget):
+    action: Literal["selectVideoPerson"] = "selectVideoPerson"
+    person_id: str = Field(min_length=1, max_length=128)
+    previous_person_id: str | None = Field(max_length=128)
 
 
 class SetFaceFundamental(RevisionTarget):
@@ -45,7 +71,8 @@ class SetFaceFundamental(RevisionTarget):
     fundamental_hz: Number = Field(ge=FACE_HOME_HZ, le=FACE_MAX_HZ)
 
 
-Command = Annotated[SetMaster | SetVoiceGain | History | SetVideoPlaying, Field(discriminator="action")]
+Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | History |
+                    SetVideoPlaying | SeekVideo | SelectVideoPerson, Field(discriminator="action")]
 
 
 def video_target(state):
@@ -55,7 +82,10 @@ def video_target(state):
         return None
     transport = state["runtime"]
     return {"job_id": job["id"], "generation": job["generation"],
-            "epoch": transport["epoch"], "playing": transport["playing"]}
+            "epoch": transport["epoch"], "playing": transport["playing"],
+            "position_s": transport.get("video_anchor_s") or 0,
+            "duration_s": transport.get("video_boundary_s") or job.get("duration_s") or 0,
+            "person_id": transport.get("person_id"), "person_ids": job.get("person_ids", [])[:32]}
 
 
 def controls_state(state):
@@ -67,7 +97,8 @@ def controls_state(state):
         "preset_name": preset["name"],
         "fundamental_hz": preset["fundamental_hz"],
         "master": preset["master"],
-        "voices": [{key: voice[key] for key in ("id", "label", "gain")} for voice in preset["voices"]],
+        "output_gain": preset["output_gain"],
+        "voices": [{key: voice[key] for key in ("id", "label", "gain", "muted", "solo")} for voice in preset["voices"]],
         "can_undo": state["can_undo"],
         "can_redo": state["can_redo"],
         "video": video_target(state),
@@ -77,12 +108,16 @@ def controls_state(state):
 def apply_control(store: SessionStore, command: Command, runtime=None):
     if command.session_id != store.state.session_id:
         raise RevisionConflict("La sesión de laboratorio cambió.")
-    if isinstance(command, SetVideoPlaying):
+    if isinstance(command, VideoTarget):
         if runtime is None:
             raise ValueError("Este control requiere una fuente de video lista.")
-        runtime.play_tracked_video(job_id=command.job_id, generation=command.generation,
-                                   expected_epoch=command.epoch, playing=command.playing)
-        return
+        target = dict(job_id=command.job_id, generation=command.generation, expected_epoch=command.epoch)
+        if isinstance(command, SetVideoPlaying):
+            return runtime.play_tracked_video(**target, playing=command.playing)
+        if isinstance(command, SeekVideo):
+            return runtime.seek_tracked_video(**target, position_s=command.position_s)
+        return runtime.select_tracked_person(**target, person_id=command.person_id,
+                                             previous_person_id=command.previous_person_id)
 
     if isinstance(command, History):
         return store.history(command.revision, redo=command.action == "redo")
@@ -93,11 +128,16 @@ def apply_control(store: SessionStore, command: Command, runtime=None):
     document = preset.model_dump()
     if isinstance(command, SetMaster):
         document["master"] = command.master
+    elif isinstance(command, SetOutputGain):
+        document["output_gain"] = command.gain
     else:
         voice = next((voice for voice in document["voices"] if voice["id"] == command.voice), None)
         if voice is None:
             raise ValueError("Esa voz ya no pertenece al preset activo.")
-        voice["gain"] = command.gain
+        if isinstance(command, SetVoiceSwitch):
+            voice[command.control] = command.enabled
+        else:
+            voice["gain"] = command.gain
     return store.edit(Preset.model_validate(document), command.revision)
 
 

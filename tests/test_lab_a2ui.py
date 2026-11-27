@@ -4,12 +4,12 @@ import pytest
 from harmonic_weaver.lab.app import create_app
 
 
-def action(client, name, control, revision, **context):
+def action(client, name, component, revision, **context):
     target = client.get("/api/lab/controls").json()["session_id"]
     return client.post("/api/a2ui/weaver/actions", json={
         "version": "1.0",
         "action": {
-            "name": name, "surfaceId": "weaver", "sourceComponentId": control,
+            "name": name, "surfaceId": "weaver", "sourceComponentId": component,
             "timestamp": "2026-11-23T00:00:00Z",
             "context": {"sessionId": target, "revision": revision, **context},
         },
@@ -153,7 +153,8 @@ def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
     store = SessionStore(tmp_path, prepare=PreparedRoutes)
     library = VideoLibrary(tmp_path)
     job = VideoJob("example", Path("fixture.mp4"), PerceptionSettings(checkpoint="not-used"),
-                   status="ready", generation="generation-1", duration_s=60)
+                   status="ready", generation="generation-1", duration_s=60, media_id="video-fixture",
+                   cache_key="tracking-fixture", person_ids=["body-a","body-b"])
     library.jobs[job.id] = job
     runtime = LaboratoryRuntime(store, library=library, audio=InactiveAudio())
     runtime.kind, runtime.job_id = "video", job.id
@@ -187,6 +188,25 @@ def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
                 assert runtime.transport.playing
                 assert client.post("/api/transport", json={"playing": False}).status_code == 200
                 assert not runtime.transport.playing
+                current = client.get("/api/lab/controls").json()
+                target = {k:current["video"][k] for k in ("job_id","generation","epoch")}
+                target["session_id"] = current["session_id"]
+                seek = {"action":"seekVideo",**target,"position_s":12.5}
+                assert client.post("/api/lab/controls",json={**seek,"position_s":75}).status_code == 422
+                assert client.post("/api/lab/controls",json=seek).status_code == 200
+                assert runtime.transport.position() == 12.5
+                assert client.post("/api/lab/controls",json=seek).status_code == 409
+                current = client.get("/api/a2ui/weaver").json()[0]["createSurface"]["dataModel"]["video"]
+                envelope={"version":"1.0","action":{"name":"selectVideoPerson","surfaceId":"weaver",
+                    "sourceComponentId":"apply_person","timestamp":"2026-11-23T00:00:00Z",
+                    "context":{"sessionId":target["session_id"],"jobId":current["jobId"],
+                        "generation":current["generation"],"epoch":current["epoch"],
+                        "person":["body-b"],"previousPersonId":current["personId"]}}}
+                selected=client.post("/api/a2ui/weaver/actions",json=envelope)
+                assert selected.status_code == 200
+                assert data(selected)["video"]["person"] == ["body-b"]
+                assert store.source_selection("video-fixture")["person_id"] == "body-b"
+                assert client.post("/api/a2ui/weaver/actions",json=envelope).status_code == 409
     finally:
         store.close()
 

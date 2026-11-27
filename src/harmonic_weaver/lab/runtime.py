@@ -170,15 +170,37 @@ class LaboratoryRuntime:
     def play_tracked_video(self, *, job_id, generation, expected_epoch, playing):
         """Apply a projection's play/pause to the video generation it observed."""
         with self._lock:
-            if self.kind != "video" or self.job_id != job_id:
-                raise RevisionConflict("La fuente de video cambió.")
-            job = self.library.snapshot(self.job_id)
-            self.transport.position()  # account for a loop boundary before comparing epochs
-            if (job["status"] != "ready" or job.get("generation") != generation or
-                    self.transport.epoch != expected_epoch):
-                raise RevisionConflict("La reproducción de video cambió.")
+            self._tracked_video(job_id, generation, expected_epoch)
             if self.transport.playing != playing:
                 self.control(playing=playing)
+
+    def _tracked_video(self, job_id, generation, expected_epoch):
+        if self.kind != "video" or self.job_id != job_id:
+            raise RevisionConflict("La fuente de video cambió.")
+        job = self.library.snapshot(self.job_id)
+        self.transport.position()
+        if (job["status"] != "ready" or job.get("generation") != generation or
+                self.transport.epoch != expected_epoch):
+            raise RevisionConflict("La reproducción de video cambió.")
+        return job
+
+    def seek_tracked_video(self, *, job_id, generation, expected_epoch, position_s):
+        with self._lock:
+            job = self._tracked_video(job_id, generation, expected_epoch)
+            duration = min(job["duration_s"], self.transport.boundary() or job["duration_s"])
+            if not 0 <= position_s <= duration:
+                raise ValueError("La posición está fuera del video disponible.")
+            self.control(position_s=position_s)
+
+    def select_tracked_person(self, *, job_id, generation, expected_epoch, person_id, previous_person_id):
+        with self._lock:
+            job = self._tracked_video(job_id, generation, expected_epoch)
+            if self.person_id != previous_person_id:
+                raise RevisionConflict("La persona seleccionada cambió.")
+            if person_id not in job.get("person_ids", []):
+                raise ValueError("Elegí una persona detectada en este video.")
+            if self.person_id != person_id or not self._selection_explicit:
+                self.select_person(person_id)
 
     def select_person(self, person_id):
         with self._lock:
@@ -514,6 +536,9 @@ class LaboratoryRuntime:
                     "runtime":{"tick_ms":self.tick_ms, "error":self.restore_error or self.error, "routing":self.routing,
                                "body_volume":self.body_volume.diagnostic,
                                "epoch":self.transport.epoch, "playing":self.transport.playing, "observed_epoch":self.epoch if self.epoch>=0 else None, "diagnostic":self.diagnostic,
+                               "video_anchor_s":self.transport.anchor_position if self.kind=="video" else None,
+                               "video_boundary_s":self.transport.boundary() if self.kind=="video" else None,
+                               "person_id":self.person_id,
                                "selection_status":self.selection_status, "can_confirm_person":True}, **self.audio.snapshot()}
 
     def close(self):

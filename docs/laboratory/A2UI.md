@@ -223,11 +223,17 @@ requires its separately selected fixture.
   other tab without reloading. The WebSocket test also shows edits made
   through the ordinary configuration endpoint reaching both subscribers.
 - **HarMoCAP:** source status and the ready video's shared play/pause
-  through the existing Weaver runtime. Verified invalidation of a stale
-  tracking generation and a change arriving on a subscribed projection.
-  Camera, fresh tracking and calibration actions still use their existing
-  interfaces.
+  through the existing Weaver runtime. The video controls also seek within
+  the known duration and select a tracked person using the same source
+  selection as the ordinary Lab interface. Each operation checks the
+  job, tracking generation and transport epoch. Changing the person also
+  checks the previously observed selection. The projection exposes labels
+  and track identifiers without exposing video frames or paths.
+  Camera, fresh tracking and calibration actions remain in their existing
+  operator interfaces.
 - **Shaper:** master and per-voice gain write the existing Weaver preset.
+  Per-voice mute and solo and the Shaper output level use the same preset
+  revision checks and share their effects with the ordinary UI.
   In Chromium, an unapplied slider value stayed in its own tab. Applying
   shoulder gain 0.99 propagated to the second tab and the regular state
   endpoint. A direct client then set the same voice to 0.56 through the
