@@ -196,6 +196,198 @@ async function sendProjection(req,res,u,surface,kind){
  return json(res,result.status,result.payload);
 }
 
+const operatorSurface='operator';
+const operatorServices=['guitar','audio','body','router'];
+const operatorAudio={
+ HARMONIC_LAB_AUDIO_BACKEND:'Salida de Weaver y Shaper',
+ HARMONIC_SHAPER_DEVICE:'Dispositivo de salida',
+ BEACON_INPUT_DEVICE:'Spatializer · entrada CoreAudio',
+ BEACON_OUTPUT_DEVICE:'Spatializer · salida CoreAudio',
+ BEACON_INPUT_PORT:'Spatializer · entrada JACK',
+ BEACON_OUTPUT_LEFT:'Spatializer · salida izquierda JACK',
+ BEACON_OUTPUT_RIGHT:'Spatializer · salida derecha JACK',
+};
+const operatorBackends=[
+ {label:'Automática',value:'auto'},{label:'Nativa',value:'native'},
+ {label:'JACK / PipeWire',value:'jack'},{label:'Sin audio',value:'disabled'},
+];
+const operatorStatusReads=new Map();
+const operatorStreams=new Set();
+const hash=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const at=pointer=>({'@path':pointer});
+function readOperator(h){
+ let entry=operatorStatusReads.get(h.id);
+ if(entry)return entry;
+ entry=invoke(h,{op:'status'});
+ operatorStatusReads.set(h.id,entry);
+ const expire=()=>setTimeout(()=>{
+  if(operatorStatusReads.get(h.id)===entry)operatorStatusReads.delete(h.id);
+ },1200).unref();
+ void entry.then(expire,expire);
+ return entry;
+}
+function operatorDocument(h,state){
+ const {services,profile,job}=state;
+ const confirmed=Object.fromEntries(operatorServices.map(id=>[id,Boolean(profile.services?.[id]??services.find(s=>s.id===id)?.enabled)]));
+ const environment=profile.environment??{};
+ const audio=Object.fromEntries(Object.keys(operatorAudio).map(key=>[key,environment[key]??'']));
+ audio.HARMONIC_LAB_AUDIO_BACKEND=[audio.HARMONIC_LAB_AUDIO_BACKEND||'auto'];
+ const model={host:h.id,profileVersion:hash(profile),enabled:confirmed,audio};
+ const controls=[],status=[],settings=[];
+ const busy=['queued','starting'].includes(job?.phase);
+ const canStart=s=>s?.status==='stopped'&&s.installed&&s.enabled&&!busy;
+ function text(children,id,label){
+  controls.push({id,component:'Text',text:label});
+  children.push(id);
+ }
+ function button(children,id,label,name,context){
+  text([],id+'_label',label);
+  controls.push({id,component:'Button',child:id+'_label',
+    action:{event:{name,context:{host:at('/host'),...context}}}});
+  children.push(id);
+ }
+ text(status,'machine',h.label);
+ if(busy)text(status,'busy','El equipo está preparando instrumentos…');
+ if(services.some(canStart))button(status,'start_all','Iniciar todos','startServices',{service:'all'});
+ for(const service of services.filter(item=>operatorServices.includes(item.id))){
+  const {id,label}=service;
+  const running=service.status==='ready',starting=busy&&job.services?.includes(id);
+  const state=running?'En marcha':starting?'Iniciando…':!service.installed?'Sin instalar':!service.enabled?'Desactivado':'Detenido';
+  text(status,'state_'+id,label+' · '+state);
+  const failure=job?.results?.[id];
+  if(!running&&!starting&&failure?.status==='failed')
+   text(status,'failed_'+id,'Revisá la configuración de '+label+' antes de reintentar.');
+  if(canStart(service))button(status,'start_'+id,failure?.status==='failed'?'Reintentar '+label:'Iniciar '+label,'startServices',{service:id});
+  controls.push({id:'enable_'+id,component:'CheckBox',label,value:at('/enabled/'+id)});
+  settings.push('enable_'+id);
+ }
+ text(settings,'profile_help','Los cambios se aplican en los próximos inicios.');
+ for(const [key,label] of Object.entries(operatorAudio)){
+  const id='audio_'+key,value=at('/audio/'+key);
+  if(key==='HARMONIC_LAB_AUDIO_BACKEND'){
+   const options=operatorBackends.filter(item=>item.value!=='disabled'||state.bodyWithoutAudio||environment[key]==='disabled');
+   controls.push({id,component:'ChoicePicker',variant:'mutuallyExclusive',label,value,options});
+  }else{
+   const native=environment.BEACON_INPUT_DEVICE!==undefined;
+   if(key.startsWith('BEACON_')&&key.endsWith('_DEVICE')!==native)continue;
+   controls.push({id,component:'TextField',label,value});
+  }
+  settings.push(id);
+ }
+ button(settings,'save_profile','Guardar configuración','saveProfile',{
+  profileVersion:at('/profileVersion'),enabled:at('/enabled'),audio:at('/audio'),
+ });
+ const components=[
+  {id:'root',component:'Column',children:['views']},
+  {id:'views',component:'Tabs',tabs:[{title:'Instrumentos',child:'status'},{title:'Configuración',child:'settings'}]},
+  {id:'status',component:'Column',children:status},{id:'settings',component:'Column',children:settings},...controls,
+ ];
+ return [{version:'1.0',createSurface:{surfaceId:operatorSurface,
+   catalogId:'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',dataModel:model,components}}];
+}
+function operatorProfile(current,context,allowDisabled){
+ const {enabled,audio}=context;
+ if(!enabled||Array.isArray(enabled)||Object.keys(enabled).some(id=>!operatorServices.includes(id))||
+    Object.values(enabled).some(value=>typeof value!=='boolean')||!audio||Array.isArray(audio)||
+    Object.keys(audio).some(key=>!Object.hasOwn(operatorAudio,key)))return null;
+ const environment={...current.environment};
+ const native=environment.BEACON_INPUT_DEVICE!==undefined;
+ for(const [key,value] of Object.entries(audio)){
+  if(key==='HARMONIC_LAB_AUDIO_BACKEND'){
+   if(!Array.isArray(value)||value.length!==1||!operatorBackends.some(item=>item.value===value[0])||
+      (value[0]==='disabled'&&!allowDisabled&&environment[key]!=='disabled'))return null;
+   environment[key]=value[0];
+  }else{
+   if(typeof value!=='string'||value.length>512||/[\x00\r\n]/.test(value))return null;
+   if(key.startsWith('BEACON_')&&key.endsWith('_DEVICE')!==native){if(value!=='')return null;continue;}
+   if(value!==''||Object.hasOwn(environment,key)||!key.startsWith('BEACON_'))environment[key]=value;
+  }
+ }
+ return {services:{...current.services,...enabled},environment};
+}
+async function operatorAction(req,res,h){
+ if(req.headers['x-lab-csrf']!==csrf)return json(res,403,{message:'Volvé a abrir el laboratorio para continuar.'});
+ const envelope=await rawBody(req),action=envelope?.action,context=action?.context;
+ if(envelope?.version!=='1.0'||action?.surfaceId!==operatorSurface||context?.host!==h.id||
+    typeof action.timestamp!=='string'||!Number.isFinite(Date.parse(action.timestamp)))
+  return json(res,422,{message:'La acción pertenece a otro equipo.'});
+ if(pending.has(h.id))return json(res,409,{message:'El equipo está atendiendo otra solicitud.'});
+ const execute=async()=>{
+  const state=await invoke(h,{op:'status'});
+  if(action.name==='startServices'){
+   const {service}=context;
+   if(![...operatorServices,'all'].includes(service)||action.sourceComponentId!=='start_'+service)
+    return [422,{message:'El instrumento no está disponible.'}];
+   if(!state.services.some(row=>(service==='all'||row.id===service)&&row.enabled&&row.installed&&row.status==='stopped')||
+      ['queued','starting'].includes(state.job?.phase))
+    return [409,{message:'Cambió el estado del equipo. Revisá los instrumentos.'}];
+   const id='a2ui_'+hash([h.id,service,action.timestamp]).slice(0,48);
+   return [202,await invoke(h,{op:'start',service,id})];
+  }
+  if(action.name==='saveProfile'&&action.sourceComponentId==='save_profile'){
+   if(context.profileVersion!==hash(state.profile))
+    return [409,{message:'Cambió la configuración. Revisá los ajustes antes de guardar.'}];
+   const profile=operatorProfile(state.profile,context,state.bodyWithoutAudio===true);
+   if(!profile)return [422,{message:'Revisá los ajustes de este equipo.'}];
+   return [200,await invoke(h,{op:'configure',profile})];
+  }
+  return [422,{message:'La acción no está disponible.'}];
+ };
+ const effect=execute();
+ pending.set(h.id,effect);
+ try{
+  const [status,result]=await effect;
+  if(status>=400)return json(res,status,result);
+  return json(res,status,operatorDocument(h,result));
+ }finally{
+  pending.delete(h.id);
+  operatorStatusReads.delete(h.id);
+ }
+}
+async function operatorEvents(res,h){
+ if(operatorStreams.size>=12||[...operatorStreams].filter(stream=>stream.host===h.id).length>=4)
+  return json(res,503,{message:'El laboratorio está atendiendo otras vistas.'});
+ const stream={host:h.id};
+ operatorStreams.add(stream);
+ let timer,lease,current=null,closed=false;
+ function close(){
+  closed=true;
+  clearTimeout(timer);
+  clearTimeout(lease);
+  operatorStreams.delete(stream);
+ }
+ res.once('close',close);
+ lease=setTimeout(()=>res.end(),310000);
+ async function tick(){
+  try{
+   const [initial]=operatorDocument(h,await readOperator(h));
+   if(closed)return;
+   const data=initial.createSurface;
+   if(!current){
+    res.writeHead(200,{
+     'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store, no-transform',
+     'X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff',
+    });
+    if(!res.write('data: '+JSON.stringify([initial])+'\n\n')){res.end();return;}
+   }else{
+    const update=[];
+    if(JSON.stringify(data.dataModel)!==JSON.stringify(current.dataModel))update.push({version:'1.0',
+     updateDataModel:{surfaceId:operatorSurface,path:'/',value:data.dataModel}});
+    if(JSON.stringify(data.components)!==JSON.stringify(current.components))update.push({version:'1.0',
+     updateComponents:{surfaceId:operatorSurface,components:data.components}});
+    if(!res.write(update.length?'data: '+JSON.stringify(update)+'\n\n':': actual\n\n')){res.end();return;}
+   }
+   current=data;
+   timer=setTimeout(tick,4000);
+  }catch{
+   if(closed)return;
+   if(res.headersSent)res.end();
+   else json(res,503,{message:'No podemos consultar este equipo.'});
+  }
+ }
+ await tick();
+}
+
 const server=http.createServer(async(req,res)=>{
  const u=new URL(req.url,'http://local');
  const route=u.pathname.replace(/^\/taller-[a-z0-9-]{1,32}(?=\/)/,'');
@@ -204,6 +396,13 @@ const server=http.createServer(async(req,res)=>{
   const preview=/^\/api\/a2ui\/harmocap\/preview\/([a-f0-9]{32})\/([a-f0-9]{32})\/([a-f0-9]{32})$/.exec(route);
   if(preview&&req.method==='GET')return await sendPreview(req,res,u,...preview.slice(1));
   const [,surface,kind]=/^\/api\/a2ui\/([a-z]+)(\/(?:actions|events))?$/.exec(route)||[];
+  if(surface===operatorSurface&&(kind==='/actions'?req.method==='POST':req.method==='GET')){
+   const h=host(u.searchParams.get('host'));
+   if(!h)return json(res,404,{message:'Equipo no configurado para este panel.'});
+   if(kind==='/actions')return await operatorAction(req,res,h);
+   if(kind==='/events')return await operatorEvents(res,h);
+   return json(res,200,operatorDocument(h,await readOperator(h)));
+  }
   if(projectionSurfaces.has(surface)&&(kind==='/actions'?req.method==='POST':req.method==='GET')){
    try{return await sendProjection(req,res,u,surface,kind);}
    catch{return json(res,503,{message:'No se pudo confirmar la respuesta del instrumento.'});}
@@ -211,7 +410,7 @@ const server=http.createServer(async(req,res)=>{
   if(req.method==='GET'&&route==='/api/status'){
    const hosts=await Promise.all(config().hosts.map(async h=>{try{
     const available=Array.isArray(h.projectionSurfaces)?h.projectionSurfaces.filter(surface=>projectionSurfaces.has(surface)):[];
-    return {id:h.id,label:h.label,online:true,...await invoke(h,{op:'status'}),projectionSurfaces:available};
+    return {id:h.id,label:h.label,online:true,...await readOperator(h),projectionSurfaces:available};
    }catch(e){return {id:h.id,label:h.label,online:false,message:e.message,services:[]}}}));
    return json(res,200,{hosts,csrf});
   }
@@ -227,10 +426,10 @@ const server=http.createServer(async(req,res)=>{
     request.projection='spatializer';
    }
    const action=invoke(h,request);pending.set(h.id,action);
-   try{return json(res,202,{id:h.id,...await action});}finally{pending.delete(h.id)}
+   try{return json(res,202,{id:h.id,...await action});}finally{pending.delete(h.id);operatorStatusReads.delete(h.id)}
   }
-  const names={'/':'index.html','/index.html':'index.html','/app.js':'app.js'};
-  const file=names[route];if(req.method!=='GET'||!file)return json(res,404,{error:'No encontrado'});
+  const names={'/':'index.html','/index.html':'index.html','/app.js':'app.js','/operator.js':'operator.js'};
+  const file=names[route];if(req.method!=='GET'||!file||!fs.existsSync(path.join(assets,file)))return json(res,404,{error:'No encontrado'});
   res.writeHead(200,{'Content-Type':file.endsWith('.js')?'application/javascript; charset=utf-8':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'"});res.end(fs.readFileSync(path.join(assets,file)));
  }catch(e){json(res,503,{error:e.message||'No se pudo completar la acción.'});}
 });

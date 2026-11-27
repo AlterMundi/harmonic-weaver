@@ -133,6 +133,42 @@ transport later withdraws only its dedicated account/key, fixed agent and narrow
 sudo fragment after its own job has finished; it must not alter any pre-existing
 human login. Restoring UI code does not stop a motor/camera/audio operation.
 
+## A2UI service and profile controls
+
+The operator surface uses the same workstation snapshot and scoped start and
+configuration operations as the control panel. It opens from the panel home and
+from **Operación del Lab** at the Weaver worktable. Opening the operator
+surface only observes. A service starts after an explicit operator action.
+Individual instrument tables keep their existing on-open preparation policy.
+
+- `GET api/a2ui/operator?host=<selected-id>` reads the Basic Catalog document.
+- `GET api/a2ui/operator/events?host=<selected-id>` streams confirmed changes.
+- `POST api/a2ui/operator/actions?host=<selected-id>` accepts typed start and
+  profile updates under the existing Home access and CSRF checks. A save checks
+  the last observed profile against a fresh read while holding the gateway's
+  existing per-workstation operation slot. Direct local file edits are outside
+  that slot. Use the host writer for ordinary profile changes.
+
+Build the web operator bundle using the A2UI Lit and Web Core dependencies
+already pinned in the Holodeck checkout. Include the generated
+`operator.js` alongside `app.js`, `index.html` and `main.js` in the
+existing service package. Catalog templates and the operator model stay at the
+gateway. The native agent and its launcher retain ownership of the effects.
+
+```sh
+NODE_PATH=../holodeck-harmonic-lab/node_modules \
+  ../holodeck-harmonic-lab/node_modules/.bin/esbuild \
+  laboratory-control/operator-web.mjs --bundle --minify --format=esm \
+  --outfile=laboratory-control/operator.js
+```
+
+Gateway release `a55c473f5949` serves the operator document and the exact
+web bundle with the existing audience. Chromium rendered Legion's profile
+in read-only mode. A separate isolated gateway and receiver fixture
+confirmed the bidirectional web and Three.js service starts, successful
+profile save, stale profile rejection and CSRF refusal. Live profiles and
+devices were left as observed.
+
 ## A2UI receiving route
 
 For an authorized receiver running the Lab A2UI branch, the Home host entry

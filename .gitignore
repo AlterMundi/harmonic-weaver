@@ -24,3 +24,5 @@ laboratory-ui/.env.*.local
 
 # Pinned face model and WASM are prepared locally at build time.
 laboratory-ui/public/face-assets/
+
+/laboratory-control/operator.js

@@ -400,7 +400,7 @@ specialized capture and research workflows.
 | Spatializer | Spatializer table and Lab web projection | Finish remaining operator functions and verify the selected real engine and device configuration. |
 | H.B. Guitar | Guitar table and controller web projection | Qualify the paired-human room visit and the physically authorized local controller actions. |
 | Ruteos | Weaver table's Ruteos controls and the Stage patchbay | Verify room and web on an available Stage, including session replacement and explicit activation. |
-| Lab service and profile control | Authenticated per-workstation web operator panel and instrument startup state in each table | Migrate the operator overview and profile actions to A2UI. Qualify live stopped-to-ready and failure where existing device and host settings permit. |
+| Lab service and profile control | Shared A2UI operator surface in the web panel and the Weaver worktable. Its operations use the existing workstation agent. | Qualify live stopped-to-ready, failure and profile changes where the existing workstation settings permit. |
 | Capture, export and research | Native Lab operator views, with existing HarMoCAP A2UI controls for capture and prepared takes | Audit the remaining explicit recording, artifact, export and research actions against the native owners. |
 
 The deployed Holodeck client projects instrument controls as native Three.js
