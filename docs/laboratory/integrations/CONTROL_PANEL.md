@@ -296,6 +296,21 @@ destinations on the workstation. Drive delivery has not been exercised
 against the selected account. The preimages are retained under
 `body-take-copies.rollback.previous` in the launcher's state.
 
+Legion adopted prepared-take playback and download in patch `b99b4e6c9c04`.
+The normal body service returned ready with the same saved configuration
+and JACK profile. The rebuilt workstation web entry was served. Its
+download route rejected the old session. The actual fixed Home receiver
+returned 404 for a missing preview and anonymous HTTPS returned 401.
+Protected Holodeck release `b1eb5c79f533` includes the native take player.
+An isolated generated clip decoded in both projections through the
+existing bounded range adapter. Two Three.js frames changed in the native
+worktable; the web download matched the original bytes. Switching away
+from the prepared export removed the players and invalidated its URL.
+The live session had no export selected, so positive playback through
+the installed protected path still awaits a receiving clip. Direct
+downloads use the workstation web projection. The body preimages are
+under `body-take-playback.rollback.previous` in the launcher's state.
+
 The staged body update combines the cumulative source patch against
 the installed overlay and the 20-file A2UI UI build. An isolated
 loopback process on Legion used the installed Python environment and

@@ -289,8 +289,12 @@ requires its separately selected fixture.
   observed export ID, format and destination ID. The existing storage owner
   confirms the copied bytes or offers explicit verification without retrying
   an uncertain write. Registering a new folder or connecting Drive still
-  uses the workstation's native selector. Take playback and download remain
-  in the native browser workflow.
+  uses the workstation's native selector. The current prepared MP4 can be
+  reviewed in the HarMoCAP web surface and as a texture on the native
+  Holodeck table. Review belongs to the visiting projection and leaves the
+  Lab transport under its existing owner. The workstation web projection
+  downloads the verified MP4 or MKV. Playback and download URLs pin the
+  session, export and digest, and become unavailable when the export changes.
   The development HarMoCAP surface prepares or cancels tracking of videos
   deliberately staged in the workstation's `video-inbox`. A completed job
   appears in the existing tracked source list. It opens paused only after
@@ -421,7 +425,7 @@ specialized capture and research workflows.
 | Surface | Where it opens | Remaining receiving work |
 | --- | --- | --- |
 | Weaver | Weaver table and Lab web projection | Finish the remaining preset file and operator workflows. Verify a live change across the room and web on the same active session. |
-| HarMoCAP | Weaver table's tracking controls and Lab web projection include named and indexed host camera selection and verified copies to confirmed destinations. Local browser ingestion and paused preview are installed on Legion for workstations with an opted-in inbox. | Verify protected playback with a selected clip. Verify delivery to the selected Drive account and qualify optional cameras and recording with the receiving operator. |
+| HarMoCAP | The native table and Lab web projection include named and indexed host cameras, prepared take review and verified copies to confirmed destinations. Downloads are available on the workstation web projection. Local ingestion and paused source preview require an opted-in inbox. | Verify positive playback through the live protected relay with the receiving operator. Verify delivery to the selected Drive account and qualify optional cameras and recording. |
 | Shaper | Shaper table and Lab web projection | Verify that a change in the shared Lab is observed by Shaper and both projections on the receiving workstation. |
 | Rostro | Shared tuning in Weaver's table and web projection. Local A2UI controls run the camera and trial lifecycle in the participant's reader. | Qualify a live visit with camera hardware and a participant. Continue coverage of instrument settings and local forms. |
 | Spatializer | Spatializer table and Lab web projection | Finish remaining operator functions and verify the selected real engine and device configuration. |
