@@ -60,10 +60,22 @@ the workstation response. A stale version returned 409, an unknown
 workstation returned 404 and anonymous HTTPS returned 401. Chromium's
 native worktable downloaded the confirmed JSON through the live receiver
 without sending a write. The isolated shared relay
-still passed an exact 6 MiB HarMoCAP download. Preset import remains on
-the workstation web projection. The prior agent is available as
+still passed an exact 6 MiB HarMoCAP download. The prior agent is available as
 `harmonic-lab-agent.preset-download.rollback` and the prior gateway is
 `2e99086a4a71`.
+
+Protected preset import uses gateway `afb734800db8`, Legion agent
+`72e6a9c7a6cc` and Holodeck `bde2306debc1`. The request uses the existing
+Weaver workstation grant and CSRF check. The receiver accepts only the
+current session and at most 256 KiB of JSON. A file selection stays local
+until the visitor explicitly saves a new preset. Native Chromium imported
+a 79,298-byte file in an isolated Legion session without changing the
+applied preset, and duplicate names were rejected. The installed route
+rejected a stale 71,682-byte upload, invalid JSON, an absent CSRF token
+and anonymous HTTPS. The live library and applied revision matched
+their preimages, and the existing download still returned 200. The
+previous agent executable is `harmonic-lab-agent.preset-import.rollback`
+and the prior gateway is `e70e57608cd7`.
 
 The performance controls were exercised in the Holodeck renderer and
 native web projection against a disposable Weaver Lab. The intensity
