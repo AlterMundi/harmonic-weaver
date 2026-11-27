@@ -197,8 +197,18 @@ Home now selects Guitar, Weaver and Rostro through the same protected
 receiver. The panel offers Sin audio, with JACK still saved. Guitar was
 ready, Weaver and Spatializer were stopped, and their projections did
 not report readiness. No live audio or camera was started for the
-rollout. A production launch from the installed Holodeck table remains
-pending.
+rollout.
+
+Holodeck release `ddaa5df2cb82` now enables Weaver at its existing Beacon
+table. A temporary session on Legion started the ordinary body launcher
+at the standard Weaver and Shaper ports with audio disabled. The panel
+changed from stopped to ready and served Weaver and Rostro. Two event
+streams over Home's existing restricted receiver followed the same typed
+gain action and the restore. The same operation with a stale revision
+returned 409. A Chromium station trial adopted the already running
+receiver, showed audio disabled and closed without sending a start.
+The trial kept the saved JACK profile. A human visit and a start initiated
+from the protected room remain pending.
 
 The installed Home process read Legion through its restricted SSH route.
 At 02:31 UTC it reported Guitar ready and both audio and body stopped.
