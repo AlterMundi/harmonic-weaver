@@ -181,6 +181,24 @@ A2UI regression set passed 76 tests. Legion remains unreachable on the
 established route. Installation and recovery from a physical take remain
 pending.
 
+## Previously prepared HarMoCAP videos
+
+The qualified source lists up to 24 completed saved exports in
+**Videos preparados**. The inventory is rebuilt from completed export
+manifests when the Lab starts. Selecting an entry checks the observed
+edition and verifies the existing artifacts before changing the shared
+selection. It uses the same review, download and copy controls. Switching
+the shared selection retires the previous protected preview link. Partial
+exports remain labeled as recovered fragments.
+
+In Chromium the Three.js table selected one of two already rendered videos
+from a fresh Lab process. The separate web projection received the same
+video and the gateway served its exact byte range. The typed selection
+created no render job. The regression suite covered stale selections,
+changed artifact bytes and reopening a recovered fragment after restart.
+Installation on Legion remains pending because its established route
+is unreachable.
+
 ## Existing services, one receiving writer
 
 The Home HTTP service uses its existing deployment capability and access checks;

@@ -13,7 +13,7 @@ from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain, SetShaperOutput,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StartIndexedCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, RecoverTake, PrepareTakePreview, CancelTakeExport,
-    CaptureProfileEdition,
+    CaptureProfileEdition, SelectPreparedTake,
     CopyTakeExport, VerifyTakeCopy,
     ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl, MarkPerformance, MarkObservation,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
@@ -26,7 +26,7 @@ ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch", "setShaperOutput"}
 TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "startIndexedCamera", "stopHostCamera",
                     "startCapture", "stopCapture", "recoverTake",
-                    "prepareTakePreview", "cancelTakeExport", "copyTakeExport", "verifyTakeCopy",
+                    "prepareTakePreview", "cancelTakeExport", "selectPreparedTake", "copyTakeExport", "verifyTakeCopy",
                     "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo"}
 HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", "selectCameraPerson",
                    "calibrateCameraPerson", "markPerformance", *TRACKING_ACTIONS}
@@ -195,6 +195,12 @@ class CancelExportContext(Contract):
     exportId: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
+class SelectPreparedTakeContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    previousExportId: str = Field(max_length=32)
+    historyChoice: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}:[a-f0-9]{64}$")]] = Field(min_length=1, max_length=1)
+
+
 class CopyExportContext(CancelExportContext):
     destination: list[str] = Field(min_length=1, max_length=1)
     format: list[Literal["mp4", "mkv", "both"]] = Field(min_length=1, max_length=1)
@@ -209,7 +215,7 @@ class Action(Contract):
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
                   "startHostCamera", "startIndexedCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
                   "startCapture", "stopCapture", "recoverTake", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
-                  "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
+                  "selectPreparedTake", "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
                   "setPerformanceControl", "applyMacro", "markPerformance", "setShaperOutput"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
@@ -217,7 +223,8 @@ class Action(Contract):
     context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext | MacroContext | MarkPerformanceContext | ShaperOutputContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
-              StartCaptureContext | StopCaptureContext | RecoverTakeContext | PrepareTakeContext | CopyExportContext | VerifyCopyContext | CancelExportContext |
+              StartCaptureContext | StopCaptureContext | RecoverTakeContext | PrepareTakeContext | CopyExportContext |
+              SelectPreparedTakeContext | VerifyCopyContext | CancelExportContext |
               SavedVideoContext | InboxVideoContext | CancelInboxContext | SourceContext)
     userMessage: str | None = None
     catalogId: str | None = None
@@ -536,6 +543,15 @@ def take_controls(takes, export, recording, profiles=()):
     section = [{"id": "takes", "component": "Column", "children": children},
                {"id": "takes_title", "component": "Text", "text": "Tomas recientes"}]
     data = {"exportId": export["id"] or "", "exportStatus": EXPORT_STATUS.get(export["status"], "")}
+    if history := export.get("history"):
+        data["historyChoice"] = []
+        children.extend(["prepared_history", "select_prepared_take"])
+        section.extend([
+            {"id": "prepared_history", "component": "ChoicePicker", "label": "Videos preparados",
+             "variant": "mutuallyExclusive", "value": path("historyChoice"), "options": history},
+            *button("select_prepared_take", "Seleccionar video guardado", "selectPreparedTake", revision=False,
+                    sessionId=path("sessionId"), previousExportId=path("exportId"), historyChoice=path("historyChoice")),
+        ])
     available = []
     export_take = None
     for index, take in enumerate(takes, 1):
@@ -1061,6 +1077,10 @@ def domain_command(action: Action):
                                   profile_edition=None if profile == "default" else profile)
     if pair == ("cancelTakeExport", "cancel_export") and type(context) is CancelExportContext:
         return CancelTakeExport(**target, export_id=context.exportId)
+    if pair == ("selectPreparedTake", "select_prepared_take") and isinstance(context, SelectPreparedTakeContext):
+        export_id, edition = context.historyChoice[0].split(":", 1)
+        return SelectPreparedTake(**target, export_id=export_id, edition=edition,
+                                  previous_export_id=context.previousExportId or None)
     if pair == ("copyTakeExport", "copy_take") and isinstance(context, CopyExportContext):
         return CopyTakeExport(**target, export_id=context.exportId, destination_id=context.destination[0], format=context.format[0])
     if isinstance(context, VerifyCopyContext) and pair == ("verifyTakeCopy", f"verify_copy_{context.deliveryId}"):

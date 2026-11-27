@@ -218,6 +218,13 @@ class CancelTakeExport(SessionTarget):
     export_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
+class SelectPreparedTake(SessionTarget):
+    action: Literal["selectPreparedTake"] = "selectPreparedTake"
+    export_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    edition: str = Field(pattern=r"^[a-f0-9]{64}$")
+    previous_export_id: str | None = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class CopyTakeExport(SessionTarget):
     action: Literal["copyTakeExport"] = "copyTakeExport"
     export_id: str = Field(pattern=r"^[a-f0-9]{32}$")
@@ -250,7 +257,8 @@ class MarkPerformance(SessionTarget):
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetShaperOutput | SetPerformanceControl | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
-                    StartCapture | StopCapture | RecoverTake | PrepareTakePreview | CancelTakeExport | CopyTakeExport | VerifyTakeCopy |
+                    StartCapture | StopCapture | RecoverTake | PrepareTakePreview | CancelTakeExport | SelectPreparedTake |
+                    CopyTakeExport | VerifyTakeCopy |
                     ApplySavedPreset | ReplaceSavedPreset | SavePresetCopy | MarkPerformance,
                     Field(discriminator="action")]
 
@@ -362,6 +370,10 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
                                  {**settings, "browser_preview": True, "recovered_prefix": recovered},
                                  reuse_preview=not recovered,
                                  expected_export_id=command.previous_export_id)
+    if isinstance(command, SelectPreparedTake):
+        if exports is None:
+            raise ValueError("No hay un servicio de exportación disponible.")
+        return exports.select_prepared(command.export_id, command.edition, expected_export_id=command.previous_export_id)
     if isinstance(command, (StartCapture, StopCapture)):
         if capture is None:
             raise ValueError("La grabación del laboratorio no está disponible.")

@@ -1,4 +1,8 @@
 """Optional file-video export from sampled capture timeline; originals stay put."""
+from bisect import insort
+from collections import deque
+from datetime import datetime, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -16,6 +20,7 @@ from .capture import take_has_video
 from .store import RevisionConflict
 
 _UNSPECIFIED_EXPORT = object()
+_PREPARED_HISTORY_LIMIT = 24
 
 
 class ExportSettings(Contract):
@@ -246,21 +251,27 @@ class CaptureExports:
         self.jobs={}
         self.verified={}
         self.preview_takes=set()
+        completed = []
         for capture in captures.list():
             root=Path(capture['directory'])/'exports'
             if not root.exists(): continue
             for folder in sorted(root.iterdir()):
                 if folder.is_symlink() or not folder.is_dir(): continue
                 try:
-                    report=json.loads((folder/'manifest.json').read_text())
+                    manifest = folder / "manifest.json"
+                    report=json.loads(manifest.read_text())
                     if report['status']=='rendering':
                         report.update(status='interrupted',error='Export process stopped before confirmed close')
                         atomic_json(folder/'manifest.json',report)
                     job={**report,'id':folder.name,'capture_id':capture['id'],'directory':str(folder)}
                     self.jobs[folder.name]=job
+                    if self._media(job):
+                        insort(completed, (manifest.stat().st_mtime, folder.name))
+                        del completed[:-_PREPARED_HISTORY_LIMIT]
                     if self._ready_preview(job):
                         self.preview_takes.add(capture['id'])
                 except (OSError,ValueError,KeyError): continue
+        self.prepared_history = deque(completed, maxlen=_PREPARED_HISTORY_LIMIT)
 
     def list(self):
         return [json.loads(json.dumps(dict(job))) for job in list(self.jobs.values())]
@@ -327,8 +338,10 @@ class CaptureExports:
                     report=render_capture(manifest,folder,settings,cancelled=self.cancelled,
                                           progress=lambda count:self.job.update(frames=count))
                     self.job.update(report)
-                    if self._ready_preview(self.job):
-                        with self.lock:
+                    with self.lock:
+                        if self._media(self.job):
+                            self.prepared_history.append((time.time(), export_id))
+                        if self._ready_preview(self.job):
                             self.preview_takes.add(ident)
                 except Exception as exc:
                     self.job.update(status='failed',error=str(exc))
@@ -340,9 +353,9 @@ class CaptureExports:
 
     def snapshot(self):return json.loads(json.dumps(dict(self.job)))
 
-    def prepared_media(self, ident=None):
-        job = self.job
-        if job["status"] != "complete" or (ident is not None and ident != job["id"]):
+    @staticmethod
+    def _media(job):
+        if job["status"] != "complete":
             return None
         media = {"exportId": job["id"]}
         for key, entry in (("mp4", job.get("preview")), ("mkv", job.get("output"))):
@@ -352,6 +365,51 @@ class CaptureExports:
             if isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest):
                 media[key] = digest[:32]
         return media if len(media) > 1 else None
+
+    def prepared_media(self, ident=None):
+        return self._media(self.job) if ident is None or ident == self.job.get("id") else None
+
+    @staticmethod
+    def _edition(media):
+        return sha256(json.dumps(media, sort_keys=True).encode()).hexdigest()
+
+    def select_prepared(self, ident, edition, *, expected_export_id):
+        with self.lock:
+            self._expect_export(expected_export_id)
+            if self.thread and self.thread.is_alive():
+                raise RevisionConflict("Todavía se está preparando otro video.")
+            job = self.jobs.get(ident)
+            media = self._media(job) if job is not None else None
+            if not media or self._edition(media) != edition:
+                raise RevisionConflict("Cambió la edición del video preparado.")
+            try:
+                if "mp4" in media:
+                    self.artifact(ident, "preview.mp4")
+                if "mkv" in media:
+                    self.artifact(ident, "capture.mkv")
+            except (OSError, ValueError, KeyError) as exc:
+                raise ValueError("No se pudo verificar el video guardado.") from exc
+            self.job = job
+            self.cancelled.clear()
+
+    def _history_choices(self):
+        choices = []
+        for timestamp, ident in reversed(self.prepared_history):
+            if ident == self.job.get("id") or re.fullmatch(r"[a-f0-9]{32}", ident) is None:
+                continue
+            job = self.jobs[ident]
+            media = self._media(job)
+            if not media:
+                continue
+            date = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+            kind = "Fragmento" if job.get("capture_completeness") == "recovered_partial" else "Toma"
+            formats = " y ".join(name.upper() for name in ("mp4", "mkv") if name in media)
+            settings = job.get("settings") or {}
+            width, height = settings.get("width"), settings.get("height")
+            dimensions = f" · {width} × {height}" if type(width) is int and type(height) is int else ""
+            choices.append({"value": f"{ident}:{self._edition(media)}",
+                            "label": f"{kind} · {date:%d/%m/%Y %H:%M:%S} UTC · {formats}{dimensions}"})
+        return choices
 
     def cancel(self, *, expected_export_id=_UNSPECIFIED_EXPORT):
         with self.lock:
@@ -375,6 +433,7 @@ class CaptureExports:
                 video_format = None
             return {"id": self.job.get("id"), "take_id": self.job.get("capture_id"), "status": status,
                     "ready_take_ids": [ident for ident in take_ids if ident in self.preview_takes],
+                    "history": self._history_choices() if not self.thread or not self.thread.is_alive() else [],
                     "recovered_prefix": self.job.get("capture_completeness") == "recovered_partial",
                     "video_format": video_format}
     def close(self):

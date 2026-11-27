@@ -222,6 +222,19 @@ def test_harmocap_prepares_and_reuses_a_private_native_preview(tmp_path):
             target["previousExportId"] = profiled["id"]
             assert action("prepareTakePreview", "prepare_preview", **target, exportProfile=[edition]).status_code == 200
             assert {job["id"] for job in client.get("/api/capture-exports/jobs").json()} == {export_id, profiled["id"]}
+            current = initial()
+            latest_media = current["dataModel"]["preparedTake"]
+            history = next(c["options"] for c in current["components"] if c["id"] == "prepared_history")
+            assert len(history) == 1 and history[0]["value"].startswith(export_id + ":")
+            selection = {"previousExportId": profiled["id"], "historyChoice": [history[0]["value"]]}
+            assert action("selectPreparedTake", "select_prepared_take", **selection).status_code == 200
+            restored = initial()["dataModel"]["preparedTake"]
+            assert restored["exportId"] == export_id
+            assert action("selectPreparedTake", "select_prepared_take", **selection).status_code == 409
+            for media, wanted in [(restored, 200), (latest_media, 404)]:
+                path = "/".join(media[k] for k in ("sessionId", "exportId", "mp4"))
+                assert client.get(f"/api/a2ui/harmocap/preview/{path}").status_code == wanted
+            assert {job["id"] for job in client.get("/api/capture-exports/jobs").json()} == {export_id, profiled["id"]}
 
 
 
@@ -429,10 +442,25 @@ def test_recovered_export_api_roundtrip_restart_and_preview_integrity(tmp_path):
     ) as client:
         job=next(j for j in client.get('/api/capture-exports/jobs').json() if j['id']==ident)
         assert job['capture_completeness']=='recovered_partial'
+        view = client.get(route).json()[0]["createSurface"]
+        assert "preparedTake" not in view["dataModel"]
+        option, = next(c["options"] for c in view["components"] if c["id"] == "prepared_history")
+        assert option["label"].startswith("Fragmento · ")
+        select = {"version": "1.0", "action": {"name": "selectPreparedTake", "surfaceId": "harmocap",
+            "sourceComponentId": "select_prepared_take", "timestamp": "2026-11-27T00:00:00Z",
+            "context": {"sessionId": store.state.session_id, "previousExportId": "",
+                        "historyChoice": [ident + ":" + "0" * 64]}}}
+        assert client.post(route + "/actions", json=select).status_code == 409
+        context = select["action"]["context"]
+        context["historyChoice"] = [option["value"]]
+        assert client.post(route + "/actions", json=select).status_code == 200
+        assert client.get(route).json()[0]["createSurface"]["dataModel"]["preparedTake"]["exportId"] == ident
         response=client.get(f'/api/capture-exports/{ident}/artifacts/preview.mp4',headers={'Range':'bytes=0-31'})
         assert response.status_code==206 and response.content==preview.content[:32]
         (Path(job['directory'])/'preview.mp4').write_bytes(b'changed')
         assert client.get(f'/api/capture-exports/{ident}/artifacts/preview.mp4').status_code==422
+        context["previousExportId"] = ident
+        assert client.post(route + "/actions", json=select).status_code == 422
         assert client.get('/api/captures').json()['jobs'][0]['status']=='interrupted'
 
 
