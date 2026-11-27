@@ -203,6 +203,17 @@ confirmed value. Browser proof used the drawn trial, a direct change from
 consent, measures, trial notes and exports stay under the local browser's
 control.
 
+In A2UI mode the local Basic Catalog also renders connect/disconnect, take or
+cancel a reference, enable/mute sound, and start or interrupt a trial. The
+browser dispatches those typed events to the existing facial mirror callbacks
+after consulting its own consent and current trial state. This surface has
+no server action route. The shared tuning is still a separate revisioned
+instrument setting. Run the ordinary mirror Playwright checks with
+`FACE_A2UI=1` to exercise the local actions. Five checks passed in Chromium,
+including no camera before consent, denial, owned-track release, audible
+synthetic output and private trial/export. The actual-model portrait test
+requires its separately selected fixture.
+
 ## Coverage so far
 
 - **Weaver:** live configuration and revisioned actions using the existing
@@ -293,6 +304,17 @@ A Holodeck station uses the selected receiver's existing
 prepare its service. Device use still follows the instrument's particular
 controls and permissions. Model loading, status reads and rendering must
 have no effect on an instrument.
+
+On 2026-11-27 a bounded A2UI candidate started from a closed preview port
+on Legion with its existing Weaver Python environment. The actual remote
+process served the A2UI snapshot and applied a revisioned volume change,
+rejected a stale write and restored the original preview value. The
+archive was 838,816 bytes with SHA-256
+`e2cd929699210c9975f1e8e02f8be3d2bbbade50e76743ccf0fa571399ee4eb4`.
+This used the disposable device-free candidate. At inventory time the
+normal guitar controller served HTTP and its A2UI path returned 404;
+the operational body and Spatializer ports were stopped. The Home route,
+instrument launchers and installed device workflow remain distinct checks.
 
 For H.B. Guitar, resolve the asset from the project's maintained review
 selection before each integration release. The recorded active design is

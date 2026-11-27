@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 import {example} from '../src/face/examples';
 import fs from 'node:fs/promises';
 import {leaseGain} from '../src/face/sound';
-const url='./?mode=face';
+const url='./?mode=face'+(process.env.FACE_A2UI==='1'?'&a2ui=1':'');
 async function reference(page:any){await page.getByRole('button',{name:'Tomar referencia',exact:true}).click();await expect(page.getByRole('button',{name:'Activar sonido',exact:true})).toBeEnabled({timeout:7000});}
 async function consent(page:any){await page.getByRole('button',{name:'Mi cámara',exact:true}).click();await page.getByText('Soy mayor de18 y autorizo usar mi cámara en esta pestaña.',{exact:true}).click();await page.getByRole('button',{name:'Conectar cámara',exact:true}).click();}
 test('drawn example, reference and actual Web Audio without host APIs',async({page})=>{
