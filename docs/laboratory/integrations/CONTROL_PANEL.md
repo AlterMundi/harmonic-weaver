@@ -217,7 +217,15 @@ selection actions are separate. Chromium on the isolated Legion receiver
 staged a generated clip, prepared it with a synthetic worker, selected it
 paused and received the original bytes through the existing range preview
 route. The preview accepts only the current verified generation inside the
-opt-in inbox. Adoption by the running body service remains pending.
+opt-in inbox. Legion adopted source patch `336b58ae7ed3` through the
+owned body launcher while no source, capture, export, preparation, voices
+or connected clients were active. The service returned ready with the
+same saved configuration and JACK profile. The rebuilt browser entry
+was served and a request bound to the old session returned 409. The
+existing gateway also read the new HarMoCAP event stream. The live
+receiver leaves the optional inbox disabled, so upload remains hidden
+there. The previous source is under
+`body-browser-upload.rollback.previous` in the workstation's launcher state.
 
 The receiver must confirm the HarMoCAP projection independently from Weaver.
 The native link on that panel opens `?mode=a2ui&surface=harmocap` on the selected
@@ -262,8 +270,8 @@ returned the receiving 404 for an unknown preview, the gateway rejected
 an invalid range with 416, and the anonymous HTTPS request returned 401.
 The JACK body receiver later adopted the combined A2UI update. An
 actual 206 through the live media relay and a paired Holodeck visit
-remain to be verified. Browser uploads and numeric camera index fallback
-still use the native body lab.
+remain to be verified. The numeric camera index fallback still uses the
+native body lab.
 
 The staged body update combines the cumulative source patch against
 the installed overlay and the 20-file A2UI UI build. An isolated

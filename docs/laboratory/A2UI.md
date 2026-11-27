@@ -412,7 +412,7 @@ specialized capture and research workflows.
 | Surface | Where it opens | Remaining receiving work |
 | --- | --- | --- |
 | Weaver | Weaver table and Lab web projection | Finish the remaining preset file and operator workflows. Verify a live change across the room and web on the same active session. |
-| HarMoCAP | Weaver table's tracking controls and Lab web projection | Verify protected playback with a selected clip. Finish browser ingestion and copy destinations. Qualify optional cameras and recording with the receiving operator. |
+| HarMoCAP | Weaver table's tracking controls and Lab web projection. Local browser ingestion and paused preview are installed on Legion for workstations with an opted-in inbox. | Verify protected playback with a selected clip. Cover the explicit copy destinations and numeric camera fallback. Qualify optional cameras and recording with the receiving operator. |
 | Shaper | Shaper table and Lab web projection | Verify that a change in the shared Lab is observed by Shaper and both projections on the receiving workstation. |
 | Rostro | Shared tuning in Weaver's table and web projection. Local A2UI controls run the camera and trial lifecycle in the participant's reader. | Qualify a live visit with camera hardware and a participant. Continue coverage of instrument settings and local forms. |
 | Spatializer | Spatializer table and Lab web projection | Finish remaining operator functions and verify the selected real engine and device configuration. |
