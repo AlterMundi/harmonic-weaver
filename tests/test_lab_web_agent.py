@@ -8,6 +8,24 @@ from unittest.mock import patch
 spec=importlib.util.spec_from_file_location('lab_web_agent',Path(__file__).resolve().parents[1]/'laboratory-control/backend/agent.py')
 a=importlib.util.module_from_spec(spec);spec.loader.exec_module(a)
 class AgentTests(unittest.TestCase):
+    def test_projection_ready_checks_version_and_surface(self):
+        for status, version, surface, ready in (
+            (200, '1.0', 'weaver', True),
+            (404, '1.0', 'weaver', False),
+            (200, '0.9', 'weaver', False),
+            (200, '1.0', 'rostro', False),
+        ):
+            response = {'status':status,'payload':[{'version':version,'createSurface':{'surfaceId':surface}}]}
+            with patch.object(a,'project',return_value=response):
+                self.assertEqual(a.projection_ready('weaver'),ready)
+
+    def test_unqualified_launcher_cannot_save_the_disabled_output_mode(self):
+        request = {'op':'configure','profile':{'environment':{'HARMONIC_LAB_AUDIO_BACKEND':'disabled'}}}
+        with tempfile.TemporaryDirectory() as td,patch.object(a,'STATE',Path(td)),patch.object(a,'launcher',return_value=types.SimpleNamespace()),patch.object(a,'atomic') as save:
+            with self.assertRaisesRegex(ValueError,'no puede iniciar Weaver sin audio'):
+                a.dispatch(request)
+            save.assert_not_called()
+
     def test_unknown_operations_and_services_never_spawn(self):
         with tempfile.TemporaryDirectory() as td,patch.object(a,'STATE',Path(td)),patch.object(a.subprocess,'Popen') as start:
             for request in ({'op':'shell'},{'op':'start','service':'../motor','id':'x'},{'op':'start','service':'body','id':'bad/id'}):

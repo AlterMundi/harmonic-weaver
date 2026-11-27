@@ -93,6 +93,16 @@ def launcher():
     spec=importlib.util.spec_from_file_location('lab_launcher',LAUNCHER)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
 
+def projection_ready(surface):
+    try:
+        projection=project({'op':'projection-read','service':surface})
+        if projection['status']!=200:
+            return False
+        initial=projection['payload'][0]
+        return initial['version']=='1.0' and initial['createSurface']['surfaceId']==surface
+    except (OSError,ValueError,IndexError,KeyError,TypeError):
+        return False
+
 def snapshot(module=None):
     module=module or launcher()
     panel=HOME/'.local/share/hbg-cyberbrick/panel'
@@ -105,12 +115,8 @@ def snapshot(module=None):
         row=dict(id=name,label=label,enabled=enabled[name],installed=installed,status='ready' if ready else 'stopped' if installed else 'unavailable',url=f'http://localhost:{port}/' if ready else None)
         if name=='audio':
             row['projectionReady']=ready and getattr(module,'spatializer_projection_ready',lambda:False)()
-        if name=='guitar' and ready:
-            try:
-                projection=project({'op':'projection-read','service':'guitar'})
-                row['projectionReady']=projection['status']==200 and projection['payload'][0]['createSurface']['surfaceId']=='guitar'
-            except (OSError,ValueError,IndexError,KeyError,TypeError):
-                row['projectionReady']=False
+        if name in ('guitar','body'):
+            row['projectionReady']=ready and projection_ready('guitar' if name=='guitar' else 'weaver')
         rows.append(row)
     profile=HOME/'.config/harmonic-lab/launch.json'
     config=json.loads(profile.read_text()) if profile.is_file() else {'services':enabled,'environment':{}}
@@ -119,7 +125,8 @@ def snapshot(module=None):
     except (OSError,ValueError):pass
     if job and job.get('phase') in ('queued','starting') and time.time()-job.get('started',0)>300:
         job=dict(job,phase='failed',message='El inicio no terminó dentro del tiempo previsto.')
-    return dict(services=rows,profile=config,job=job)
+    return dict(services=rows,profile=config,job=job,
+                bodyWithoutAudio=getattr(module,'BODY_WITHOUT_AUDIO',False))
 
 def worker(ident,names,projection=None):
     STATE.mkdir(parents=True,exist_ok=True)
@@ -158,6 +165,8 @@ def dispatch(request):
         allowed={'HARMONIC_LAB_AUDIO_BACKEND','HARMONIC_SHAPER_DEVICE','HARMONIC_LAB_TRACKING_DEVICE','BEACON_OUTPUT_TARGET','BEACON_INPUT_DEVICE','BEACON_OUTPUT_DEVICE','BEACON_INPUT_PORT','BEACON_VOICE_INPUT_PORT','BEACON_OUTPUT_LEFT','BEACON_OUTPUT_RIGHT'}
         if not isinstance(environment,dict) or set(environment)-allowed or any(not isinstance(v,str) or len(v)>512 or any(c in v for c in ('\0','\n','\r')) for v in environment.values()):raise ValueError('Audio inválido')
         if environment.get('HARMONIC_LAB_AUDIO_BACKEND','auto') not in ('auto','native','jack','disabled'):raise ValueError('Backend inválido')
+        if environment.get('HARMONIC_LAB_AUDIO_BACKEND')=='disabled' and not getattr(launcher(),'BODY_WITHOUT_AUDIO',False):
+            raise ValueError('Este equipo todavía no puede iniciar Weaver sin audio.')
         path=HOME/'.config/harmonic-lab/launch.json';path.parent.mkdir(parents=True,exist_ok=True)
         atomic(path,profile);path.chmod(0o600)
         return snapshot()

@@ -11,8 +11,9 @@ const showInstrument=stationService==='body'&&params.getAll('service').length===
 const inProgress=job=>['queued','starting'].includes(job?.phase);
 const projectionSelected=h=>projectedSurface&&h?.projectionSurfaces?.includes(projectedSurface);
 const readyForStation=(h,s)=>s?.status==='ready'&&
-  (projectedSurface!=='spatializer'||!projectionSelected(h)||s.projectionReady===true);
-let stationOpened=false,refreshing=false,revealed=false;
+  (!projectionSelected(h)||s.projectionReady===true);
+const attemptedStations=new Set();
+let refreshing=false,revealed=false;
 if(projectedSurface){
  $('start-all').hidden=true;
  $('settings').hidden=true;
@@ -25,6 +26,7 @@ function stationFailed(h){
 }
 function showStationState(h,s){
  if(!h?.online)return;
+ if(!projectionSelected(h)){notice('Esta mesa todavía no está habilitada en '+h.label+'.');return;}
  if(readyForStation(h,s)){notice(labels[stationService]+' está listo.');return;}
  if(!s?.installed){notice('Este instrumento no está instalado en '+h.label+'.');return;}
  if(!s.enabled){notice('Este instrumento está desactivado en '+h.label+'.');return;}
@@ -32,8 +34,9 @@ function showStationState(h,s){
   notice(h.job.services.includes(stationService)?'Preparando '+labels[stationService]+'…':'El equipo está preparando otro instrumento.');return;
  }
  if(stationFailed(h)){
-  notice('No se pudo preparar '+labels[stationService]+'. Podés volver a intentar.');
+  notice('No se pudo preparar '+labels[stationService]+'. Podés volver a intentar.');return;
  }
+ if(s.status==='ready')notice('El instrumento está abierto. Sus controles todavía no están disponibles en esta mesa.');
 }
 
 function selected(){return data?.hosts.find(x=>x.id===chosen);}
@@ -52,7 +55,7 @@ function render(){
   const info=document.createElement('p');info.textContent=({guitar:'Control del mecanismo y ajustes guardados.',audio:'Entrada de guitarra, bandas y espacio sonoro.',body:'Captura corporal, ruteos y síntesis. La cámara se activa desde su interfaz.'})[s.id];card.append(info);
   const result=h.job?.results?.[s.id];if(!stationService&&result?.status==='failed'){const error=document.createElement('p');error.textContent=result.message;card.append(error);}
   const controls=document.createElement('div');controls.className='controls';const start=document.createElement('button');start.textContent=stationService&&stationFailed(h)?'Reintentar':'Iniciar';start.disabled=pending||(stationService&&inProgress(h.job))||starting||s.status==='ready'||!s.enabled||!s.installed;start.onclick=()=>begin(s.id);controls.append(start);
-  if(stationService&&s.status==='ready'&&!readyForStation(h,s)){
+  if(projectedSurface==='spatializer'&&projectionSelected(h)&&s.status==='ready'&&!readyForStation(h,s)){
    if(!stationFailed(h))start.textContent='Preparar controles';
    start.disabled=pending||inProgress(h.job)||!s.enabled||!s.installed;
   }
@@ -81,7 +84,10 @@ function render(){
  }
  if(!editing&&h.online){
   $('enabled').replaceChildren();for(const id of Object.keys(labels)){const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.dataset.service=id;c.checked=h.profile.services?.[id]??h.services.find(x=>x.id===id)?.enabled??false;l.append(c,' '+labels[id]);$('enabled').append(l);}
-  const e=h.profile.environment||{};$('backend').value=e.HARMONIC_LAB_AUDIO_BACKEND||'auto';$('device').value=e.HARMONIC_SHAPER_DEVICE||'';$('input-device').value=e.BEACON_INPUT_DEVICE||e.BEACON_INPUT_PORT||'';$('output-device').value=e.BEACON_OUTPUT_DEVICE||[e.BEACON_OUTPUT_LEFT,e.BEACON_OUTPUT_RIGHT].filter(Boolean).join(' | ');
+  const e=h.profile.environment||{};
+  const audioOff=$('backend').querySelector('option[value="disabled"]');
+  audioOff.disabled=audioOff.hidden=h.bodyWithoutAudio!==true&&e.HARMONIC_LAB_AUDIO_BACKEND!=='disabled';
+  $('backend').value=e.HARMONIC_LAB_AUDIO_BACKEND||'auto';$('device').value=e.HARMONIC_SHAPER_DEVICE||'';$('input-device').value=e.BEACON_INPUT_DEVICE||e.BEACON_INPUT_PORT||'';$('output-device').value=e.BEACON_OUTPUT_DEVICE||[e.BEACON_OUTPUT_LEFT,e.BEACON_OUTPUT_RIGHT].filter(Boolean).join(' | ');
  }
 }
 async function refresh(){
@@ -104,13 +110,13 @@ async function refresh(){
    const h=selected(),s=h?.services.find(entry=>entry.id===stationService);
    if(!h)notice(data.hosts.length?'Elegí el equipo donde querés usar este instrumento.':'Esta mesa todavía no tiene un equipo configurado.');
    showStationState(h,s);
-   if(projectedSurface&&parent!==window&&h?.online&&readyForStation(h,s)&&projectionSelected(h)&&
-      (projectedSurface!=='guitar'||s.projectionReady===true)){
+   if(parent!==window&&h?.online&&readyForStation(h,s)&&projectionSelected(h)){
     parent.postMessage({type:'harmonic-lab-ready',surface:projectedSurface,host:h.id,csrf},location.origin);
    }
-   if(!stationOpened&&h){
-    stationOpened=true;
-    autoStart=Boolean(h.online&&s?.enabled&&s.installed&&!readyForStation(h,s)&&!inProgress(h.job));
+   if(h?.online&&projectionSelected(h)&&!attemptedStations.has(h.id)){
+    attemptedStations.add(h.id);
+    autoStart=Boolean(s?.enabled&&s.installed&&!inProgress(h.job)&&
+      (s.status==='stopped'||(projectedSurface==='spatializer'&&!readyForStation(h,s))));
    }
   }
  }catch(e){notice(e.message);$('start-all').disabled=true;}

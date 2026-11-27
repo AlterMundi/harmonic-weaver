@@ -12,6 +12,7 @@ import time
 from urllib.request import build_opener, ProxyHandler
 
 URL = 'http://localhost:18879/'
+BODY_WITHOUT_AUDIO = True
 
 
 def ready():
