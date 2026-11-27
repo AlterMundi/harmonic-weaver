@@ -572,6 +572,17 @@ link remains available when ready. Rostro's local reader remains the
 entry point for camera use. HarMoCAP observes its existing preview and
 prepared take references without starting capture when the page opens.
 
+Home release `74fa59097b04` also exposes Weaver preset files in the
+protected web view. Choose a saved preset before downloading its exact
+edition. Choose a JSON file of up to 256 KiB and press **Guardar preset
+nuevo** to add it to the shared library. Import does not apply the
+preset. An isolated Chromium trial downloaded the selected edition,
+imported a new preset and observed it appear in the native Holodeck
+picker without changing the active preset. The same trial rejected an
+oversize file before sending it. The installed web assets matched the
+release, anonymous projection reads still returned 401 and Legion was
+offline. The immediate rollback is `f72eb200c7f4`.
+
 Protected Home release `f72eb200c7f4` serves this web client and
 gateway. An isolated Chromium trial used Weaver's actual API and
 restricted agent with a loopback transport substitute. A web master
