@@ -467,6 +467,51 @@ def test_harmocap_prepares_only_staged_video_and_leaves_source_unselected(tmp_pa
     store.close()
 
 
+def test_harmocap_browser_stages_video_without_switching_source(tmp_path, monkeypatch):
+    from harmonic_weaver.lab.contracts import PerceptionSettings
+    from harmonic_weaver.lab.media import VideoLibrary
+    from harmonic_weaver.lab.runtime import LaboratoryRuntime
+    from harmonic_weaver.lab.store import SessionStore
+
+    store = SessionStore(tmp_path)
+    library = VideoLibrary(tmp_path)
+    runtime = LaboratoryRuntime(store, library=library)
+    monkeypatch.setattr(runtime, "start", lambda: None)
+    settings = PerceptionSettings(checkpoint=str(tmp_path / "checkpoint.pt"))
+    app = create_app(tmp_path, store=store, runtime=runtime, perception=settings)
+    surface = "/api/a2ui/harmocap"
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        params = {"session_id": store.state.session_id, "source_revision": 0, "name": "Ensayo.mp4"}
+        headers = {"Content-Type": "application/octet-stream", "X-HarMoCAP-Upload": "stage-video-v1"}
+        def stage(**kw):
+            return client.post(surface + "/staged-video", **{
+                "headers": headers, "params": params, "content": b"fixture bytes", **kw,
+            })
+
+        assert stage().status_code == 422  # The inbox is opt-in.
+        inbox = tmp_path / "video-inbox"
+        inbox.mkdir()
+        assert stage(headers={"Origin": "https://outside.example", **headers}).status_code == 403
+        assert stage(headers={"Content-Type": "application/octet-stream"}).status_code == 415
+        assert stage(params={**params, "name": "../Ensayo.mp4"}).status_code == 422
+        assert stage(params={**params, "source_revision": 7}).status_code == 409
+        assert stage(headers={**headers, "Content-Length": str(512 * 1024**2 + 1)}).status_code == 413
+        assert stage(headers={**headers, "Content-Length": "17"}).status_code == 400
+        assert list((inbox / "browser").iterdir()) == []
+        response = stage()
+        assert response.status_code == 201
+        assert response.json() == {"status": "staged"}
+        assert stage(content=b"other").status_code == 422
+        assert (inbox / "browser" / params["name"]).read_bytes() == b"fixture bytes"
+        assert len(list((inbox / "browser").iterdir())) == 1
+        projected = client.get(surface).json()[0]["createSurface"]
+        picker = next(item for item in projected["components"] if item["id"] == "inbox_video")
+        assert len(picker["options"]) == 1 and picker["options"][0]["label"] == "Ensayo.mp4"
+        assert str(tmp_path) not in str(projected)
+        assert runtime.kind is None and runtime.source_revision == 0 and not library.jobs
+    store.close()
+
+
 def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tmp_path, monkeypatch):
     from contextlib import closing
     from harmonic_weaver.lab.capture import CaptureSession

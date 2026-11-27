@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Query, HTTPException
@@ -1685,6 +1686,61 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
         @app.post("/api/sources/video")
         def open_video(body: VideoRequest):
             return runtime.open_video(body.path, body.perception, body.force)
+
+        browser_video_slot = asyncio.Lock()
+
+        @app.post("/api/a2ui/harmocap/staged-video", status_code=201)
+        async def stage_browser_video(request: Request, name: str,
+                                      session_id: Annotated[str, Query(min_length=1, max_length=128)],
+                                      source_revision: Annotated[int, Query(ge=0)]):
+            from .media import INBOX_FILE_LIMIT
+
+            def check_session():
+                if session_id != session.state.session_id or source_revision != runtime.source_revision:
+                    raise RevisionConflict("Cambió la fuente del laboratorio.")
+                if runtime.kind == "camera" or (capture is not None and capture.recording_active()):
+                    raise RevisionConflict("Terminá la captura antes de cargar un video.")
+
+            if (request.headers.get("content-type") != "application/octet-stream"
+                    or request.headers.get("x-harmocap-upload") != "stage-video-v1"):
+                raise HTTPException(415, "Usá el cargador de video del laboratorio.")
+            try:
+                length = int(request.headers.get("content-length", ""))
+            except ValueError as exc:
+                raise HTTPException(411, "No se conoce el tamaño del video.") from exc
+            if not 0 < length <= INBOX_FILE_LIMIT:
+                raise HTTPException(413, "Elegí un video de hasta 512 MiB.")
+            if perception is None:
+                raise HTTPException(403, "Este equipo no tiene seguimiento de video habilitado.")
+            if browser_video_slot.locked():
+                raise HTTPException(409, "Ya hay una carga de video en curso.")
+            async with browser_video_slot:
+                check_session()
+                destination = runtime.library.browser_upload_target(name, length)
+                with NamedTemporaryFile(dir=destination.parent, prefix=".incoming-", delete=False) as output:
+                    temporary = Path(output.name)
+                    try:
+                        async def copy_video():
+                            size = 0
+                            async for chunk in request.stream():
+                                size += len(chunk)
+                                if size > length:
+                                    raise HTTPException(413, "El video supera el tamaño declarado.")
+                                await asyncio.to_thread(output.write, chunk)
+                            return size
+
+                        if await asyncio.wait_for(copy_video(), timeout=180) != length:
+                            raise HTTPException(400, "La carga del video quedó incompleta.")
+                        output.close()
+                        check_session()
+                        runtime.publish_browser_video(temporary, destination, source_revision=source_revision)
+                    except asyncio.TimeoutError as exc:
+                        raise HTTPException(408, "La carga del video tardó demasiado.") from exc
+                    except OSError as exc:
+                        raise HTTPException(503, "No se pudo guardar el video en este equipo.") from exc
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                return {"status": "staged"}
 
         @app.post("/api/sources/upload")
         async def upload_video(file: UploadFile = File(...), perception_json: str = Form(...)):

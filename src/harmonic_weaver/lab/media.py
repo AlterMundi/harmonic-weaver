@@ -23,6 +23,7 @@ from .store import RevisionConflict
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
 PREPARING = {"hashing", "probing", "building"}
 INBOX_FILE_LIMIT = 512 * 1024**2
+BROWSER_INBOX_FILES = 8
 PREVIEW_MIME = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm"}
 
 
@@ -89,27 +90,58 @@ class VideoLibrary:
             raise ValueError("choose an existing video file (mp4/mov/m4v/webm/mkv/avi)")
         return self._start_job(path, settings, self._extract, force)
 
+    def browser_inbox(self):
+        inbox = self.data_dir / "video-inbox"
+        browser = inbox / "browser"
+        if (inbox.is_dir() and not inbox.is_symlink() and not browser.is_symlink()
+                and (not browser.exists() or browser.is_dir())):
+            return browser
+
+    def browser_upload_target(self, name, length):
+        browser = self.browser_inbox()
+        if browser is None:
+            raise ValueError("La entrada de videos del equipo no está habilitada.")
+        if (len(name) > 120 or name.startswith(".") or "\\" in name or "/" in name
+                or any(ord(character) < 32 or ord(character) == 127 for character in name)
+                or Path(name).suffix.lower() not in VIDEO_EXTENSIONS):
+            raise ValueError("Elegí un video con un nombre válido.")
+        browser.mkdir(mode=0o700, exist_ok=True)
+        entries = list(islice(browser.iterdir(), BROWSER_INBOX_FILES + 1))
+        if (len(entries) >= BROWSER_INBOX_FILES or any(not stat.S_ISREG(item.lstat().st_mode) for item in entries)
+                or length + sum(item.lstat().st_size for item in entries) > INBOX_FILE_LIMIT):
+            raise ValueError("La carpeta de videos cargados está llena.")
+        destination = browser / name
+        if destination.exists() or destination.is_symlink():
+            raise ValueError("Ya hay un video cargado con ese nombre.")
+        return destination
+
     def _inbox_entries(self):
         inbox = self.data_dir / "video-inbox"
         if inbox.is_symlink():
             return {}
         entries = {}
-        try:
-            with os.scandir(inbox) as files:
-                for entry in islice(files, 64):
-                    if entry.name.startswith(".") or Path(entry.name).suffix.lower() not in VIDEO_EXTENSIONS:
-                        continue
-                    try:
-                        info = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        continue
-                    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= INBOX_FILE_LIMIT:
-                        continue
-                    identity = (entry.name, *file_revision(info))
-                    ident = sha256(repr(identity).encode()).hexdigest()
-                    entries[ident] = Path(entry.path)
-        except OSError:
-            return {}
+        browser = self.browser_inbox()
+        for folder, limit in [(browser, BROWSER_INBOX_FILES), (inbox, 64)]:
+            if folder is None:
+                continue
+            try:
+                with os.scandir(folder) as files:
+                    for entry in islice(files, limit):
+                        if len(entries) >= 64:
+                            return entries
+                        if entry.name.startswith(".") or Path(entry.name).suffix.lower() not in VIDEO_EXTENSIONS:
+                            continue
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= INBOX_FILE_LIMIT:
+                            continue
+                        identity = (entry.name, *file_revision(info))
+                        ident = sha256(repr(identity).encode()).hexdigest()
+                        entries[ident] = Path(entry.path)
+            except OSError:
+                continue
         return entries
 
     def inbox_state(self):
@@ -121,7 +153,8 @@ class VideoLibrary:
                        for ident, entry in sorted(entries.items(), key=lambda item: item[1].name.casefold())
                        if not (job and job.status == "ready" and ident == media_id)]
             return {"choices": choices, "job_id": job_id, "status": job.status if job else None,
-                    "busy": any(j.status in PREPARING for j in self.jobs.values())}
+                    "busy": any(j.status in PREPARING for j in self.jobs.values()),
+                    "browser_upload_limit": INBOX_FILE_LIMIT if self.browser_inbox() else 0}
 
     def prepare_inbox(self, media_id, previous_job_id, settings):
         with self._lock:

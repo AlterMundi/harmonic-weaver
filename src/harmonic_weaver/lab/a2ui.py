@@ -581,6 +581,8 @@ def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbo
             components.extend(button("cancel_inbox_video", "Cancelar preparación", "cancelInboxVideo",
                                      revision=False, sessionId=path("sessionId"), inboxJobId=current_job))
         taking = capture and capture["status"] in {"starting", "recording", "stopping"}
+        if not taking and source.get("kind") != "camera" and inbox.get("browser_upload_limit"):
+            data["browserUploadLimit"] = inbox["browser_upload_limit"]
         if inbox["choices"] and not inbox["busy"] and not taking and source.get("kind") != "camera":
             data["inboxVideo"] = [inbox["choices"][0]["id"]] if len(inbox["choices"]) == 1 else []
             children.extend(["inbox_video", "prepare_inbox_video"])
@@ -595,7 +597,9 @@ def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbo
     if inbox is None or not (inbox["choices"] or inbox["job_id"]):
         children.append("source_operator")
         components.append({"id": "source_operator", "component": "Text",
-                           "text": "Agregá un video desde el laboratorio corporal del equipo."})
+                           "text": ("Agregá un video desde el navegador del equipo del laboratorio."
+                                    if inbox and inbox.get("browser_upload_limit") else
+                                    "La preparación de videos no está habilitada en este equipo.")})
     video = controls_state(state)["video"]
     if video is None:
         return data, components

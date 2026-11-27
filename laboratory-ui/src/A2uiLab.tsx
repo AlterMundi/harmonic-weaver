@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useRef, useState, type FormEvent} from "react";
 import {createRoot} from "react-dom/client";
 import {a2uiBase, follow, LabSurfaceView, processor as createProcessor, type LabSurface} from "./A2uiSurface";
 import {VideoFollower, type Playback} from "./videoFollower";
@@ -62,6 +62,89 @@ function HarMoCAPPreview({surface}: {surface: LabSurface}) {
     <video ref={video} muted playsInline preload="metadata" aria-label="Video de seguimiento" />
     {error && <p role="status">{error}</p>}
   </section>;
+}
+
+type UploadTarget = {sessionId: string; sourceRevision: number; browserUploadLimit?: number};
+
+function HarMoCAPUpload({surface}: {surface: LabSurface}) {
+  const [target, setTarget] = useState<UploadTarget>();
+  const [selection, setSelection] = useState<{file: File; target: UploadTarget}>();
+  const [status, setStatus] = useState("");
+  const [pending, setPending] = useState(false);
+  const active = useRef<AbortController>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const update = () => {
+      const observed = surface.dataModel.get("/") as UploadTarget | undefined;
+      if (observed) setTarget({...observed});
+    };
+    const subscriptions = ["/sessionId", "/sourceRevision", "/browserUploadLimit"]
+      .map(pointer => surface.dataModel.subscribe(pointer, update));
+    update();
+    return () => {
+      for (const subscription of subscriptions) subscription.unsubscribe();
+      active.current?.abort();
+    };
+  }, [surface]);
+
+  const limit = target?.browserUploadLimit;
+  if (!limit && !pending) return null;
+  const stale = selection && (selection.target.sessionId !== target?.sessionId
+    || selection.target.sourceRevision !== target?.sourceRevision);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (active.current || !selection || !limit || stale) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setPending(true);
+    setStatus("Cargando el video…");
+    const {file, target: confirmed} = selection;
+    const query = new URLSearchParams({name: file.name, session_id: confirmed.sessionId,
+      source_revision: String(confirmed.sourceRevision)});
+    try {
+      const receipt = await fetch(a2uiBase + "harmocap/staged-video?" + query, {
+        method: "POST", headers: {"Content-Type": "application/octet-stream", "X-HarMoCAP-Upload": "stage-video-v1"},
+        body: file, signal: controller.signal,
+      });
+      const result = await receipt.json();
+      if (receipt.ok && result.status === "staged") {
+        setSelection(undefined);
+        if (fileInput.current) fileInput.current.value = "";
+        setStatus("Video cargado. Ya podés elegirlo en Videos para preparar.");
+      } else if (receipt.status === 409) {
+        setStatus("Cambió el estado del laboratorio. Revisá la fuente y volvé a elegir el archivo.");
+      } else if ([411, 413, 415, 422].includes(receipt.status) && typeof result.detail === "string") {
+        setStatus(result.detail);
+      } else {
+        setStatus("No se pudo confirmar la carga. Revisá Videos para preparar.");
+      }
+    } catch {
+      if (!controller.signal.aborted) setStatus("No se pudo confirmar la carga. Revisá Videos para preparar.");
+    } finally {
+      active.current = null;
+      if (!controller.signal.aborted) setPending(false);
+    }
+  }
+
+  return <form onSubmit={submit} aria-label="Cargar un video para HarMoCAP">
+    <label>Video para preparar{" "}
+      <input ref={fileInput} type="file" accept=".mp4,.mov,.m4v,.webm,.mkv,.avi" disabled={pending || !limit}
+        onChange={event => {
+          const file = event.target.files?.[0];
+          setStatus("");
+          if (!file || !target || !limit) { setSelection(undefined); return; }
+          if (!file.size || file.size > limit) {
+            setStatus("Elegí un video de hasta 512 MiB.");
+            setSelection(undefined);
+            return;
+          }
+          setSelection({file, target});
+        }} />
+    </label>
+    <button disabled={!selection || pending || !limit || !!stale}>Cargar video</button>
+    <p role="status">{stale ? "Cambió la fuente. Volvé a elegir el video." : status}</p>
+  </form>;
 }
 
 function Lab() {
@@ -149,6 +232,7 @@ function Lab() {
       <a href="./">Laboratorio corporal</a>
       <h1>{name}</h1>
       {mainSurface === "harmocap" && surface && online && <HarMoCAPPreview surface={surface} />}
+      {mainSurface === "harmocap" && surface && online && <HarMoCAPUpload surface={surface} />}
       <section aria-label={`Controles de ${name}`} aria-busy={pending} inert={pending || !online}>
         {surface && <LabSurfaceView surface={surface} />}
       </section>
