@@ -199,6 +199,29 @@ the fixed agent. The Lab suite passed 36 tests. These checks used no physical
 devices. Legion SSH reported no network route, so installation and use with
 live tracking still require the receiving workstation.
 
+## Weaver voice connections
+
+**Señales del cuerpo → voces** controls the mappings inside the active
+Weaver preset. The Stage patchbay has a separate owner and connects
+instruments. The Weaver table lists the current voice connections and
+their activation state. **Agregar ruteo** selects an existing voice, a
+parameter and a registered signal. The Lab checks the current preset
+revision, takes the signal unit from its registry, and saves a direct
+connection in an inactive state. Explicit activation uses the existing
+route compiler and retains the single active writer per voice parameter.
+
+The local Three.js worktable created an inactive connection from zone 1
+angular velocity to voice 1 gain and deactivated the existing connection.
+The web projection observed both changes, explicitly enabled the new
+connection and the worktable displayed it as active. The Lab's prepared
+routes agreed with the confirmed preset. A stale revision and conflicting
+active writer were rejected. A maximal fixture of 32 voices with long
+Unicode names and 128 connections with 32 terms each produced a
+219,218-byte initial projection. The selected workstation returned no
+network route over SSH, so this change and its live audio acceptance are
+pending. Existing connection editing, including mixes and transforms,
+still uses the full local preset editor.
+
 ## HarMoCAP capture and export profiles
 
 The qualified HarMoCAP source projects the existing capture-profile library

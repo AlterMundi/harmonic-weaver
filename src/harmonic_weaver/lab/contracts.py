@@ -250,10 +250,13 @@ class MappingTerm(Contract):
     absolute: bool = False
 
 
+VoiceParameter = Literal["gain", "detune", "phase_deg", "pan"]
+
+
 class Route(Contract):
     id: Identifier
     voice: int = Field(ge=1, le=32)
-    target: Literal["gain", "detune", "phase_deg", "pan"]
+    target: VoiceParameter
     terms: list[MappingTerm] = Field(min_length=1, max_length=32)
     mix: Literal["sum", "mean", "max", "product"] = "sum"
     enabled: bool = True

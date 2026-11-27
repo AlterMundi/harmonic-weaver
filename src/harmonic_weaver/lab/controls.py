@@ -2,12 +2,14 @@
 from contextlib import nullcontext
 from typing import Annotated, Literal
 import math
+from uuid import uuid4
 
 from pydantic import Field, model_validator
 
 from ..drivers.spatializer import NATURE_PATH, SPATIALIZER_CONTROLS, mix_revision, nature_revision
-from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, AlgorithmSettings, BodyVolumeSettings, Contract, Identifier, Number, Preset, ZoneSettings
+from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, AlgorithmSettings, BodyVolumeSettings, Contract, Identifier, MappingTerm, Number, Preset, Route, VoiceParameter, ZoneSettings
 from .recording_storage import CopyBusy, SaveRequest
+from .routing import signal_catalog
 from .store import RevisionConflict, SessionStore
 
 
@@ -132,6 +134,19 @@ class SetAlgorithmSection(RevisionTarget):
         if self.values.keys() != set(ALGORITHM_FIELDS[self.section]):
             raise ValueError("Los ajustes no corresponden a esta sección del modelo.")
         return self
+
+
+class SetVoiceRoute(RevisionTarget):
+    action: Literal["setVoiceRoute"] = "setVoiceRoute"
+    route_id: Identifier
+    enabled: bool
+
+
+class CreateVoiceRoute(RevisionTarget):
+    action: Literal["createVoiceRoute"] = "createVoiceRoute"
+    voice: int = Field(ge=1, le=32)
+    target: VoiceParameter
+    source: str = Field(min_length=1, max_length=100)
 
 
 class ApplyMacro(RevisionTarget):
@@ -344,7 +359,7 @@ class CaptureBodyPose(RevisionTarget):
     target: MarkObservation
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetVoiceTimbre | SetOutputGain | SetShaperOutput | SetPerformanceControl |
-                    SetPauseBehavior | SetMovementResponse | SetZoneResponse | SetBodyVolume | SetAlgorithmSection | ApplyMacro | History |
+                    SetPauseBehavior | SetMovementResponse | SetZoneResponse | SetBodyVolume | SetAlgorithmSection | SetVoiceRoute | CreateVoiceRoute | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
                     StartCapture | StopCapture | RecoverTake | PrepareTakePreview | CancelTakeExport | SelectPreparedTake | SaveTakeProfile |
@@ -579,6 +594,20 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         document["response"].update(command.settings.model_dump())
     elif isinstance(command, SetZoneResponse):
         document["response"]["zones"][command.zone - 1] = command.settings.model_dump()
+    elif isinstance(command, SetVoiceRoute):
+        route = next((route for route in document["routes"] if route["id"] == command.route_id), None)
+        if route is None:
+            raise RevisionConflict("Ese ruteo ya no está en el preset activo.")
+        route["enabled"] = command.enabled
+    elif isinstance(command, CreateVoiceRoute):
+        unit = signal_catalog().get(command.source)
+        if unit is None:
+            raise ValueError("Elegí una señal del catálogo de Weaver.")
+        lower, upper = {"gain": (0, 1), "phase_deg": (-180, 180)}.get(command.target, (-1, 1))
+        route = Route(id=f"voice-route-{uuid4().hex}", voice=command.voice, target=command.target,
+                      terms=[MappingTerm(source=command.source, input_unit=unit)], enabled=False,
+                      clamp_min=lower, clamp_max=upper)
+        document["routes"].append(route.model_dump())
     elif isinstance(command, SetBodyVolume):
         document["body_volume"] = command.settings.model_dump()
     else:

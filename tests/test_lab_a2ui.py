@@ -1344,3 +1344,51 @@ def test_algorithm_sections_cover_model_and_write_only_the_selected_controls(tmp
                             section="acceleration", values=limits)
             assert result.status_code == 200, result.text
             assert client.get("/api/lab/controls").json()["algorithm"]["tracking_joint_accel_limits"][9] == 192.75
+
+
+def test_voice_routes_create_inactive_then_activate_through_shared_preset(tmp_path):
+    from harmonic_weaver.lab.routing import PreparedRoutes
+    from harmonic_weaver.lab.store import SessionStore
+
+    store = SessionStore(tmp_path, prepare=PreparedRoutes)
+    with TestClient(create_app(tmp_path, store=store), base_url="http://127.0.0.1") as client:
+        with client.websocket_connect("ws://127.0.0.1/api/a2ui/weaver/live") as peer:
+            initial = peer.receive_json()[0]["createSurface"]
+            revision = initial["dataModel"]["revision"]
+            original = client.get("/api/state").json()["preset"]
+            create = {"voice": ["1"], "target": ["gain"], "source": ["zone.1.angular_velocity"]}
+            for invalid in ({**create, "source": ["unregistered"]}, {**create, "voice": ["32"]}):
+                assert action(client, "createVoiceRoute", "create_voice_route", revision, **invalid).status_code == 422
+            response = action(client, "createVoiceRoute", "create_voice_route", revision, **create)
+            assert response.status_code == 200, response.text
+            revision = data(response)["revision"]
+
+            def route_options():
+                updates = peer.receive_json()
+                return next(node["options"] for node in updates[1]["updateComponents"]["components"]
+                            if node["id"] == "routeSelection")
+
+            added = client.get("/api/state").json()["preset"]["routes"][-1]
+            assert added["enabled"] is False
+            assert added["terms"][0]["input_unit"] == "deg/s"
+            assert next(item["label"] for item in route_options() if item["value"] == added["id"]).endswith("inactivo")
+            assert all(route.id != added["id"] for route in store.configuration()[2].routes)
+            request = {"route": [added["id"]], "enabled": True}
+            assert action(client, "setVoiceRoute", "enable_voice_route", revision - 1, **request).status_code == 409
+            assert action(client, "setVoiceRoute", "enable_voice_route", revision, **request).status_code == 422
+            assert action(client, "setVoiceRoute", "disable_voice_route", revision, **request).status_code == 422
+            assert action(client, "setVoiceRoute", "enable_voice_route", revision, projection="shaper", **request).status_code == 422
+
+            old = original["routes"][0]["id"]
+            disabled = action(client, "setVoiceRoute", "disable_voice_route", revision, route=[old], enabled=False)
+            assert disabled.status_code == 200
+            assert next(item["label"] for item in route_options() if item["value"] == old).endswith("inactivo")
+            applied = action(client, "setVoiceRoute", "enable_voice_route", data(disabled)["revision"], **request)
+            assert applied.status_code == 200
+            assert next(item["label"] for item in route_options() if item["value"] == added["id"]).endswith("activo")
+            current = client.get("/api/state").json()["preset"]
+            assert current == {**original, "routes": [
+                {**route, "enabled": False} if route["id"] == old else route for route in original["routes"]
+            ] + [{**added, "enabled": True}]}
+            owned = store.configuration()[2].routes
+            assert next(route for route in owned if route.voice == 1 and route.target == "gain").id == added["id"]

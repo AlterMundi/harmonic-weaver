@@ -14,6 +14,7 @@ from .ui_assets import LaboratoryUIFiles
 from pydantic import Field
 
 from .contracts import Contract, Number, PERSISTED_CONTRACTS, PerceptionSettings, Preset
+from .routing import PreparedRoutes
 from .store import RevisionConflict, SessionStore
 from .a2ui import local_request as _local_request, router as a2ui_router
 from .controls import Command as ControlCommand, SetFaceFundamental, apply_control, controls_state
@@ -325,7 +326,7 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
                perception: PerceptionSettings | None = None, ui_dir: Path | None = None,
                capture_client_factory=None, spatializer_osc_port: int | None = None, spatializer_write=False) -> FastAPI:
     spatializer = BeaconStateReader(spatializer_osc_port) if spatializer_osc_port is not None else None
-    session = store or SessionStore(data_dir)
+    session = store or SessionStore(data_dir, prepare=PreparedRoutes)
     capture = CaptureSession(data_dir, session, runtime, client_factory=capture_client_factory) if runtime is not None else None
     exports = CaptureExports(capture) if capture is not None else None
     recording = RecordingStorage(data_dir,exports)

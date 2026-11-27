@@ -7,7 +7,7 @@ from pydantic import AwareDatetime, Field, ValidationError
 
 from ..a2ui_transport import event_stream, initial_message, local_request, path, project
 from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS, SPATIALIZER_MIX_CONTROLS
-from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, BodyVolumeSettings, Contract, Identifier, Number, Preset, ZoneSettings
+from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, BodyVolumeSettings, Contract, Identifier, Number, Preset, VoiceParameter, ZoneSettings
 from .media import INBOX_FILE_LIMIT
 from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain, SetShaperOutput,
@@ -18,9 +18,10 @@ from .controls import (
     MovementResponseTuning, SetMovementResponse, SetZoneResponse, SetBodyVolume,
     CopyTakeExport, VerifyTakeCopy,
     ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl, MarkPerformance, MarkObservation,
-    CaptureBodyPose, ALGORITHM_FIELDS, AlgorithmSection, SetAlgorithmSection,
+    CaptureBodyPose, ALGORITHM_FIELDS, AlgorithmSection, SetAlgorithmSection, SetVoiceRoute, CreateVoiceRoute,
     SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
 )
+from .routing import signal_catalog
 from .store import RevisionConflict, SessionStore
 
 SURFACE = "weaver"
@@ -118,6 +119,21 @@ class AlgorithmContext(Contract):
     revision: int = Field(ge=0, strict=True)
     section: AlgorithmSection
     values: dict[str, bool | int | Number | list[str]] = Field(max_length=17)
+
+
+class VoiceRouteContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0)
+    route: list[Identifier] = Field(min_length=1, max_length=1)
+    enabled: bool
+
+
+class CreateVoiceRouteContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0)
+    voice: list[str] = Field(min_length=1, max_length=1)
+    target: list[VoiceParameter] = Field(min_length=1, max_length=1)
+    source: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(min_length=1, max_length=1)
 
 
 class MacroContext(Contract):
@@ -277,13 +293,13 @@ class Action(Contract):
                   "startCapture", "stopCapture", "recoverTake", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
                   "selectPreparedTake", "saveTakeProfile", "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
                   "setPerformanceControl", "setPauseBehavior", "setMovementResponse", "setZoneResponse",
-                  "setBodyVolume", "setAlgorithmSection", "captureBodyPose", "applyMacro", "markPerformance", "setShaperOutput"]
+                  "setBodyVolume", "setAlgorithmSection", "setVoiceRoute", "createVoiceRoute", "captureBodyPose", "applyMacro", "markPerformance", "setShaperOutput"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
     timestamp: AwareDatetime = Field(strict=False)
     context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext |
               PauseBehaviorContext | VoiceTimbreContext | MovementResponseContext | ZoneResponseContext | BodyVolumeContext |
-              AlgorithmContext | MacroContext | MarkPerformanceContext | CaptureBodyPoseContext | ShaperOutputContext |
+              AlgorithmContext | VoiceRouteContext | CreateVoiceRouteContext | MacroContext | MarkPerformanceContext | CaptureBodyPoseContext | ShaperOutputContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | RecoverTakeContext | PrepareTakeContext | CopyExportContext |
@@ -627,6 +643,98 @@ def algorithm_command(context, target):
                 raise ValueError(f"Elegí una opción para {ALGORITHM_CHOICES[key][0].lower()}.")
             values[key] = option[0]
     return SetAlgorithmSection(**target, revision=context.revision, section=section, values=values)
+
+
+VOICE_ROUTE_PARAMETERS = {"gain": "Ganancia", "detune": "Afinación", "phase_deg": "Fase", "pan": "Panorama"}
+ZONE_SIGNALS = {
+    "gain": "Ganancia", "detune": "Afinación", "phase_deg": "Fase", "speed": "Velocidad",
+    "acceleration": "Aceleración", "position_error": "Error de posición", "velocity_error": "Error de velocidad",
+    "I": "Alineación con signo (I)", "R": "Componente perpendicular (R)", "A": "Amplitud relativa al ruido (A)", "angle_deg": "Ángulo",
+    "angular_velocity": "Velocidad angular con signo", "angular_speed": "Rapidez angular",
+    "angular_error": "Error angular", "event": "Evento", "center_score": "Evidencia de propagación",
+}
+OTHER_SIGNALS = {
+    "collective.residual": "Colectivo · Residuo", "collective.change": "Colectivo · Cambio",
+    "collective.rank": "Colectivo · Rango", "global.speed": "Cuerpo · Velocidad",
+    "global.angle_deg": "Cuerpo · Ángulo",
+}
+
+
+def voice_route_signal_label(signal, catalog):
+    if signal not in catalog:
+        return "Señal fuera del catálogo"
+    parts = signal.split(".")
+    if parts[0] == "zone":
+        return f"Zona {parts[1]} · {ZONE_SIGNALS.get(parts[2], parts[2])}"
+    if parts[:2] == ["collective", "mode"]:
+        return f"Colectivo · Modo {parts[2]}"
+    return OTHER_SIGNALS.get(signal, signal)
+
+
+def voice_route_controls(routes, voices):
+    voice_labels = {voice["id"]: voice["label"] for voice in voices}
+    catalog = signal_catalog()
+    route_options = []
+    seen = {}
+    for route in routes:
+        voice_id = route["voice"]
+        voice = f"{voice_id} · {voice_labels[voice_id][:16]}"
+        parameter = VOICE_ROUTE_PARAMETERS[route["target"]]
+        status = "activo" if route["enabled"] else "inactivo"
+        terms = route["terms"]
+        source = voice_route_signal_label(terms[0]["source"], catalog)
+        if len(terms) > 1:
+            source += f" + {len(terms) - 1}"
+        description = f"{voice} · {parameter} · {source}"
+        count = seen[description] = seen.get(description, 0) + 1
+        if count > 1:
+            description += f" ({count})"
+        route_options.append({"value": route["id"], "label": f"{description} · {status}"})
+
+    data = {"routeSelection": [], "routeVoice": [], "routeTarget": [], "routeSource": []}
+    nodes = [
+        {"id": "voice_routes_title", "component": "Text", "text": "Señales del cuerpo → voces"},
+        {"id": "voice_route_tabs", "component": "Tabs", "tabs": [
+            {"title": "Ruteos del preset", "child": "voice_route_list"},
+            {"title": "Agregar ruteo", "child": "voice_route_create"},
+        ]},
+    ]
+
+    def choice(key, label, options):
+        return {"id": key, "component": "ChoicePicker", "label": label, "variant": "mutuallyExclusive",
+                "value": path(key), "options": options, "filterable": len(options) > 10}
+
+    if route_options:
+        nodes.extend([
+            {"id": "voice_route_list", "component": "Column",
+             "children": ["routeSelection", "enable_voice_route", "disable_voice_route"]},
+            choice("routeSelection", "Conexión", route_options),
+            *button("enable_voice_route", "Habilitar conexión", "setVoiceRoute",
+                    route=path("routeSelection"), enabled=True),
+            *button("disable_voice_route", "Deshabilitar conexión", "setVoiceRoute",
+                    route=path("routeSelection"), enabled=False),
+        ])
+    else:
+        nodes.append({"id": "voice_route_list", "component": "Text", "text": "Este preset no tiene ruteos."})
+
+    if len(routes) < 128:
+        nodes.extend([
+            {"id": "voice_route_create", "component": "Column",
+             "children": ["routeVoice", "routeTarget", "routeSource", "create_voice_route"]},
+            choice("routeVoice", "Voz destino", [
+                {"value": str(i), "label": f"{i} · {label[:32]}"} for i, label in voice_labels.items()
+            ]),
+            choice("routeTarget", "Parámetro", [{"value": key, "label": label} for key, label in VOICE_ROUTE_PARAMETERS.items()]),
+            choice("routeSource", "Señal de entrada", [
+                {"value": signal, "label": f"{voice_route_signal_label(signal, catalog)} ({unit})"}
+                for signal, unit in catalog.items()
+            ]),
+            *button("create_voice_route", "Guardar conexión inactiva", "createVoiceRoute",
+                    voice=path("routeVoice"), target=path("routeTarget"), source=path("routeSource")),
+        ])
+    else:
+        nodes.append({"id": "voice_route_create", "component": "Text", "text": "El preset alcanzó el límite de ruteos."})
+    return data, nodes
 
 
 def video_control(video):
@@ -1311,6 +1419,10 @@ def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), 
     data["algorithm"], models = algorithm_controls(controls["algorithm"])
     components[0]["children"].extend(["algorithm_title", "algorithm_tabs"])
     components.extend(models)
+    route_data, route_nodes = voice_route_controls(state["preset"]["routes"], controls["voices"])
+    data.update(route_data)
+    components[0]["children"].extend(["voice_routes_title", "voice_route_tabs"])
+    components.extend(route_nodes)
     preset_data, library = preset_controls(controls, presets)
     data.update(preset_data)
     components[0]["children"].append("preset_library")
@@ -1389,6 +1501,16 @@ def domain_command(action: Action):
         return SetPauseBehavior(**target, revision=context.revision, behavior=context.behavior[0])
     if isinstance(context, AlgorithmContext) and pair == ("setAlgorithmSection", f"apply_algorithm_{context.section}"):
         return algorithm_command(context, target)
+    if isinstance(context, VoiceRouteContext) and pair == (
+        "setVoiceRoute", "enable_voice_route" if context.enabled else "disable_voice_route",
+    ):
+        return SetVoiceRoute(**target, revision=context.revision, route_id=context.route[0], enabled=context.enabled)
+    if isinstance(context, CreateVoiceRouteContext) and pair == ("createVoiceRoute", "create_voice_route"):
+        voice = context.voice[0]
+        if voice not in {str(i) for i in range(1, 33)}:
+            raise ValueError("Elegí una voz del preset.")
+        return CreateVoiceRoute(**target, revision=context.revision, voice=int(voice),
+                                target=context.target[0], source=context.source[0])
     if isinstance(context, MovementResponseContext) and pair == ("setMovementResponse", "apply_movement_response"):
         return SetMovementResponse(**target, revision=context.revision, settings=context.settings)
     if isinstance(context, ZoneResponseContext) and pair == ("setZoneResponse", f"apply_movement_zone_{context.zone}"):
