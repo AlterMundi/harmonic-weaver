@@ -303,6 +303,23 @@ missing capability and storage limits. This did not capture audio or
 exercise the SuperCollider process on Legion. The matched engine, Lab
 adapter, web renderer and Holodeck update await receiving qualification.
 
+**Tomas guardadas** derives the catalog from the workstation's managed
+WAVs after restart. The current writer's take, truncated files and links
+are excluded. An edition binds the selected regular file to its observed
+identity. It must still match when the download opens. The protected
+gateway downloads it through the existing fixed receiver, with private
+cache handling and the same transfer limits and concurrency controls.
+Spatializer's web actions depend on the Spatializer connection, so a
+disconnected Weaver session does not prevent downloading a take.
+
+Chromium downloaded the same synthetic WAV from the web and native
+Three.js button. The native action used the fixed gateway and agent.
+The result matched the workstation bytes, and the gateway returned 404
+for a different edition. Weaver was deliberately disconnected in the
+web test. The restart test recovered the catalog and excluded an active
+take while the recorder was running. Legion remains unavailable over SSH,
+so installation and physical recording acceptance are pending.
+
 ## HarMoCAP capture and export profiles
 
 The qualified HarMoCAP source projects the existing capture-profile library

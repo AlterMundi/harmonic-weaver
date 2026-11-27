@@ -162,6 +162,13 @@ async function sendTakeDownload(res,u,session,exportId,generation,format){
   limit:previewFileLimit, timeout:180000, unavailable:'La toma preparada ya no está disponible.',
  });
 }
+async function sendSpatializerDownload(res,u,take,edition){
+ return sendDownload(res,u,{
+  surface:'spatializer',request:{op:'spatializer-download',take,edition},
+  mime:'audio/wav',filename:`Spatializer-${take.slice(0,8)}.wav`,limit:192*1024**2,timeout:180000,
+  unavailable:'La toma de Spatializer ya no está disponible.',
+ });
+}
 async function sendPresetDownload(res,u,preset,version){
  return sendDownload(res,u,{
   surface:'weaver', request:{op:'preset-download',preset,version}, mime:'application/json',
@@ -224,7 +231,7 @@ async function sendPresetImport(req,res,u){
 async function sendDownload(res,u,{surface,request,mime,filename,limit,timeout,unavailable}){
  const h=host(u.searchParams.get('host'));
  if(!h||!Array.isArray(h.projectionSurfaces)||!h.projectionSurfaces.includes(surface))
-  return json(res,404,{message:surface==='harmocap'?'Toma no disponible en este equipo.':'Preset no disponible en este equipo.'});
+  return json(res,404,{message:surface==='weaver'?'Preset no disponible en este equipo.':'Toma no disponible en este equipo.'});
  if(takeDownloads.has(h.id)||takeDownloads.size>=2)
   return json(res,503,{message:'Ya hay una descarga en curso. Volvé a intentar cuando termine.'});
  const lifetime=new AbortController();
@@ -550,6 +557,8 @@ const server=http.createServer(async(req,res)=>{
   if(preview&&req.method==='GET')return await sendPreview(req,res,u,...preview.slice(1));
   const take=/^\/api\/a2ui\/harmocap\/take\/([a-f0-9]{32})\/([a-f0-9]{32})\/([a-f0-9]{32})\/(mp4|mkv)$/.exec(route);
   if(take&&req.method==='GET')return await sendTakeDownload(res,u,...take.slice(1));
+  const audioTake=/^\/api\/a2ui\/spatializer\/takes\/([a-f0-9]{32})\/([a-f0-9]{64})$/.exec(route);
+  if(audioTake&&req.method==='GET')return await sendSpatializerDownload(res,u,...audioTake.slice(1));
   const preset=/^\/api\/a2ui\/weaver\/preset-file\/([a-z0-9][a-z0-9_-]{0,79})\/([a-f0-9]{64})$/.exec(route);
   if(preset&&req.method==='GET')return await sendPresetDownload(res,u,...preset.slice(1));
   if(route==='/api/a2ui/weaver/preset-file'&&req.method==='POST')return await sendPresetImport(req,res,u);

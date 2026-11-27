@@ -1,12 +1,15 @@
 """A2UI 1.0 view of the same revisioned Weaver configuration used by the Lab."""
+import re
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import AwareDatetime, Field, ValidationError
 
 from ..a2ui_transport import event_stream, initial_message, local_request, path, project
 from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS, SPATIALIZER_MIX_CONTROLS
+from ..drivers.spatializer_takes import SpatializerTakes
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, BodyVolumeSettings, Contract, Identifier, Number, Preset, VoiceParameter, ZoneSettings
 from .media import INBOX_FILE_LIMIT
 from .controls import (
@@ -1992,6 +1995,20 @@ def spatializer_surface(state):
         if tabs:
             children.append("bands")
             components.append({"id": "bands", "component": "Tabs", "tabs": tabs})
+    if takes := state.get("takes"):
+        data["takes"] = {take["id"]: take for take in takes}
+        children.extend(["spatializer_takes_title", "spatializer_takes"])
+        components.append({"id": "spatializer_takes_title", "component": "Text", "text": "Tomas guardadas"})
+        tab_nodes, entries = [], []
+        for take in takes:
+            take_id = take["id"]
+            tab = f"spatializer_take_{take_id}"
+            trigger = f"download_{take_id}"
+            tab_nodes.append({"title": take["label"], "child": tab})
+            entries.append({"id": tab, "component": "Column", "children": [trigger]})
+            entries.extend(button(trigger, f"Descargar WAV · {take['duration']:g} s", "downloadSpatializerTake",
+                                  revision=False, take=take_id, edition=path(f"takes/{take_id}/edition")))
+        components.extend([{"id": "spatializer_takes", "component": "Tabs", "tabs": tab_nodes}, *entries])
     components.insert(0, {"id": "root", "component": "Column", "children": children})
     return data, components
 
@@ -2000,6 +2017,42 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
                        nature_samples=None, presets=None, routing=None, recording_dir=None):
     endpoints = APIRouter()
     native = APIRouter()
+
+    takes = SpatializerTakes(recording_dir) if recording_dir is not None else None
+
+    def catalog_scope(dump):
+        recorder = (dump or {}).get("managedRecorder")
+        if recorder is None or recorder["status"] == "unavailable":
+            return None
+        if recorder["status"] == "idle":
+            return ""
+        return recorder["take"] or None
+
+    @endpoints.get("/spatializer/takes/{take}/{edition}")
+    def spatializer_download(take: str, edition: str):
+        scope = catalog_scope(spatializer.read() if spatializer else None)
+        if (takes is None or scope is None or scope == take
+                or not re.fullmatch(r"[0-9a-f]{32}", take)
+                or not re.fullmatch(r"[0-9a-f]{64}", edition)):
+            raise HTTPException(404, "La toma ya no está disponible.")
+        try:
+            source, details = takes.open(take, edition)
+        except (OSError, RuntimeError, ValueError):
+            raise HTTPException(404, "La toma ya no está disponible.") from None
+        def chunks():
+            with source:
+                remaining = details["size"]
+                while remaining:
+                    payload = source.read(min(remaining, 128 * 1024))
+                    if not payload:
+                        break
+                    remaining -= len(payload)
+                    yield payload
+
+        return StreamingResponse(chunks(), media_type="audio/wav", headers={"Content-Length": str(details["size"]),
+                                          "Content-Disposition": f'attachment; filename="Spatializer-{take[:8]}.wav"',
+                                          "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+                                 background=BackgroundTask(source.close))
 
     def controls(dump, *, refresh_routing=False):
         projected = spatializer_controls(dump, writable=spatializer_write,
@@ -2012,6 +2065,8 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
             projected.setdefault("recording", "unknown")
         if recording_dir is None:
             projected.pop("managedRecorder", None)
+        if takes is not None and (scope := catalog_scope(dump)) is not None:
+            projected["takes"] = takes.entries(excluded=scope)
         return projected
 
     def spatializer_state():

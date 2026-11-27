@@ -163,3 +163,20 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(headers, {'Content-Type': 'application/json'})
             self.assertEqual(receipt, {'status': 409, 'payload': {'messages': []}})
             connection.close.assert_called_once()
+
+    def test_spatializer_take_download_has_fixed_port_and_edition(self):
+        request = {"op": "spatializer-download", "take": "a"*32, "edition": "b"*64}
+        output = BytesIO()
+        with patch.object(a, "HTTPConnection") as connect, patch.object(a.sys, "stdout", types.SimpleNamespace(buffer=output)):
+            content = BytesIO(b"wav")
+            connect.return_value.getresponse.return_value = types.SimpleNamespace(
+                status=200, getheader=lambda *_: "3", read=content.read)
+            for change in ({"take": "../file"}, {"edition": "stale"}, {"port": 80}):
+                with self.assertRaises(ValueError):
+                    a.stream_spatializer_download(request | change)
+            connect.assert_not_called()
+            a.stream_spatializer_download(request)
+            connect.assert_called_once_with("127.0.0.1", 5051, timeout=16)
+            connect.return_value.request.assert_called_once_with(
+                "GET", f"/api/a2ui/spatializer/takes/{request['take']}/{request['edition']}")
+            self.assertEqual(output.getvalue().split(b"\n", 1)[1], b"wav")

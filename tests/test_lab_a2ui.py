@@ -1753,3 +1753,56 @@ def test_spatializer_recording_guards_writes_and_confirms_the_same_closed_file(t
         finally:
             finished.set()
         running.result()
+
+
+def test_spatializer_catalog_downloads_completed_editions_and_hides_active_take(tmp_path, monkeypatch):
+    import wave
+    from harmonic_weaver.lab import spatializer_app
+
+    finished, active, damaged, linked = ("a" * 32, "b" * 32, "c" * 32, "d" * 32)
+    directory = tmp_path / "private-recordings"
+    directory.mkdir()
+
+    def write_wave(item, frames):
+        path = directory / f"{item}.wav"
+        with wave.open(str(path), "wb") as wav:
+            wav.setparams((2, 2, 48000, 0, "NONE", "not compressed"))
+            wav.writeframes(b"\0" * (frames * 4))
+        return path
+
+    first = write_wave(finished, 48000)
+    write_wave(active, 48000)
+    corrupted = write_wave(damaged, 3)
+    corrupted.write_bytes(corrupted.read_bytes()[:-1])
+    (directory / f"{linked}.wav").symlink_to(first)
+    state = {"stream_id": "engine", "values": {"/beacon/master": .9, "/beacon/mix": .85},
+             "managedRecorder": {"status": "recording", "revision": 3, "take": active}, "recording": "recording"}
+    monkeypatch.setattr(spatializer_app.BeaconStateReader, "read", lambda _: state)
+
+    app = spatializer_app.create_spatializer_app(57120, recording_dir=directory)
+    root = "/api/a2ui/spatializer"
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        initial = client.get(root)
+        assert str(directory) not in initial.text
+        take = initial.json()[0]["createSurface"]["dataModel"]["takes"][finished]
+        assert take["duration"] == 1
+        assert set(initial.json()[0]["createSurface"]["dataModel"]["takes"]) == {finished}
+        selected = f"{root}/takes/{finished}/{take['edition']}"
+        assert client.get(selected, headers={"Origin": "https://other.invalid"}).status_code == 403
+        response = client.get(selected)
+        assert response.content == first.read_bytes()
+        assert response.headers["content-length"] == str(len(response.content))
+        assert response.headers["content-type"] == "audio/wav"
+        assert client.get(f"{root}/takes/{active}/{take['edition']}").status_code == 404
+        write_wave(finished, 96000)
+        assert client.get(selected).status_code == 404
+
+    # The catalog is derived from the owner's files and works after an adapter restart.
+    state["managedRecorder"] = {"status":"idle", "revision": 4, "take": active}
+    restarted = spatializer_app.create_spatializer_app(57120, recording_dir=directory)
+    with TestClient(restarted, base_url="http://127.0.0.1") as client:
+        takes = client.get(root).json()[0]["createSurface"]["dataModel"]["takes"]
+        assert set(takes) == {finished, active}
+        assert takes[finished]["duration"] == 2
+        assert takes[finished]["edition"] != take["edition"]
+        assert str(directory) not in str(takes)

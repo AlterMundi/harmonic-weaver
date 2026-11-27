@@ -19,6 +19,7 @@ import time
 from typing import Any
 
 from harmonic_weaver.contract_codec import decode_bundle, encode_bundle, encode_message
+from .spatializer_takes import MANAGED_TAKE_LIMIT, MANAGED_TAKE_RESERVE, SpatializerTakes
 
 SPATIALIZER_CONTRACT_ID = "eaad56d9081d01c4a63646e0055b37b7"
 NATURE_PATH = "/beacon/nature/load"
@@ -27,8 +28,6 @@ RECORDING_STATUS = "/beacon/recording/v1/status"
 MANAGED_RECORDER_REQUEST = "/beacon/recording/v2/request"
 MANAGED_RECORDER_STATUS = "/beacon/recording/v2/status"
 MANAGED_RECORDER_CONTROL = "/beacon/recording/v2/control"
-MANAGED_TAKE_LIMIT = 8
-MANAGED_TAKE_RESERVE = 192 * 1024**2
 RECORDER_STATES = ("unavailable", "idle", "pending", "recording", "paused")
 SPATIALIZER_CONTROLS = {
     "nature": ("/beacon/nature/gain", 0., 1.),
@@ -331,15 +330,12 @@ class BeaconStateReader:
 
     @staticmethod
     def _closed_recording(file):
-        import soundfile
-
         try:
-            if file.is_file() and not file.is_symlink():
-                info = soundfile.info(file)
-                return info.frames > 0 and info.channels == 2 and info.format in {"WAV", "WAVEX"}
-        except (OSError, RuntimeError):
-            pass
-        return False
+            audio, _ = SpatializerTakes(file.parent).open(file.stem)
+            audio.close()
+            return True
+        except (OSError, RuntimeError, ValueError):
+            return False
 
     def _recording_state(self, stream):
         retry = self._recording_retry

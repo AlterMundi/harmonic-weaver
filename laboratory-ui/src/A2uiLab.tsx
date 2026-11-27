@@ -268,6 +268,7 @@ function Lab() {
   const [watchSpatializer, setWatchSpatializer] = useState(false);
   const [spatializer, setSpatializer] = useState<LabSurface>();
   const [spatialStatus, setSpatialStatus] = useState("");
+  const spatializerOnline = useRef(false);
   const [take, setTake] = useState<PreparedTake>();
   const clearTake = useRef(() => setTake(undefined)).current;
   const activeProcessor = useRef<ReturnType<typeof createProcessor> | null>(null);
@@ -279,9 +280,9 @@ function Lab() {
     const processor = createProcessor({
       unifiedOutbound: true,
       async outboundListener(message) {
-        if (!("action" in message) || busy || !connected) return;
+        if (!("action" in message) || busy) return;
         const instrument = message.action.surfaceId;
-        if (instrument !== mainSurface && instrument !== "spatializer") return;
+        if (instrument === "spatializer" ? !spatializerOnline.current : instrument !== mainSurface || !connected) return;
         if (instrument === "harmocap" && message.action.name === "reviewPreparedTake") {
           const next = message.action.context?.take as PreparedTake | undefined;
           if (takeKey(next) && mediaId(next?.mp4)) {
@@ -299,6 +300,21 @@ function Lab() {
             openRoute("");
           } else {
             setStatus("Elegí una conexión para editar.");
+          }
+          return;
+        }
+        if (instrument === "spatializer" && message.action.name === "downloadSpatializerTake") {
+          const {take, edition} = message.action.context ?? {};
+          const takes = processor.getSurface("spatializer")?.dataModel.get("/takes") as
+            Record<string, {edition: string}> | undefined;
+          if (mediaId(take) && typeof edition === "string" && /^[0-9a-f]{64}$/.test(edition)
+              && takes?.[take]?.edition === edition) {
+            const link = document.createElement("a");
+            link.href = a2uiBase + `spatializer/takes/${take}/${edition}`;
+            link.download = "";
+            document.body.append(link);
+            link.click();
+            link.remove();
           }
           return;
         }
@@ -374,13 +390,19 @@ function Lab() {
     const processor = activeProcessor.current;
     if (!watchSpatializer || !processor) return;
     setSpatialStatus("Consultando Spatializer…");
-    return follow("spatializer", processor, (next) => {
+    const unfollow = follow("spatializer", processor, (next) => {
+      spatializerOnline.current = true;
       setSpatializer(next);
       setSpatialStatus("");
     }, () => {
+      spatializerOnline.current = false;
       setSpatializer(undefined);
       setSpatialStatus("Reconectando con Spatializer…");
     });
+    return () => {
+      spatializerOnline.current = false;
+      unfollow();
+    };
   }, [watchSpatializer]);
 
   return (

@@ -159,6 +159,16 @@ def stream_take_download(request):
     stream_artifact(path, TAKE_DOWNLOAD_LIMIT, (404,))
 
 
+def stream_spatializer_download(request):
+    if set(request) != {'op', 'take', 'edition'} or not all(
+        isinstance(request[key], str) and re.fullmatch(pattern, request[key])
+        for key, pattern in (('take', r'[a-f0-9]{32}'), ('edition', r'[a-f0-9]{64}'))
+    ):
+        raise ValueError('Toma de Spatializer inválida')
+    stream_artifact(f"/api/a2ui/spatializer/takes/{request['take']}/{request['edition']}",
+                    192 * 1024**2, (404,), port=5051)
+
+
 def stream_preset_download(request):
     if set(request) != {'op', 'preset', 'version'} or not all(
         isinstance(request[key], str) and re.fullmatch(pattern, request[key])
@@ -191,8 +201,8 @@ def import_preset_file(request, payload):
         connection.close()
 
 
-def stream_artifact(path, limit, missing):
-    connection = HTTPConnection('127.0.0.1', SERVICES['body'][0], timeout=16)
+def stream_artifact(path, limit, missing, *, port=None):
+    connection = HTTPConnection('127.0.0.1', port if port is not None else SERVICES['body'][0], timeout=16)
     output = sys.stdout.buffer
     try:
         connection.request('GET', path)
@@ -425,10 +435,11 @@ if __name__=='__main__':
                 stream_projection(request)
             elif isinstance(request, dict) and request.get('op') == 'preview-media':
                 stream_preview(request)
-            elif isinstance(request, dict) and request.get('op') in ('take-download', 'preset-download'):
+            elif isinstance(request, dict) and request.get('op') in ('take-download', 'preset-download', 'spatializer-download'):
                 try:
-                    stream = stream_take_download if request['op'] == 'take-download' else stream_preset_download
-                    stream(request)
+                    downloads = {'take-download': stream_take_download, 'preset-download': stream_preset_download,
+                                 'spatializer-download': stream_spatializer_download}
+                    downloads[request['op']](request)
                 except (OSError, ValueError, HTTPException):
                     raise SystemExit(1)
             else:
