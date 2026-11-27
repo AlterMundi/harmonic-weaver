@@ -131,7 +131,10 @@ const server=http.createServer(async(req,res)=>{
    catch{return json(res,503,{message:'No se pudo confirmar la respuesta del instrumento.'});}
   }
   if(req.method==='GET'&&u.pathname==='/api/status'){
-   const hosts=await Promise.all(config().hosts.map(async h=>{try{return {id:h.id,label:h.label,online:true,...await invoke(h,{op:'status'})};}catch(e){return {id:h.id,label:h.label,online:false,message:e.message,services:[]}}}));
+   const hosts=await Promise.all(config().hosts.map(async h=>{try{
+    const available=Array.isArray(h.projectionSurfaces)?h.projectionSurfaces.filter(surface=>projectionSurfaces.has(surface)):[];
+    return {id:h.id,label:h.label,online:true,...await invoke(h,{op:'status'}),projectionSurfaces:available};
+   }catch(e){return {id:h.id,label:h.label,online:false,message:e.message,services:[]}}}));
    return json(res,200,{hosts,csrf});
   }
   if(req.method==='POST'&&['/api/start','/api/configure'].includes(u.pathname)){

@@ -125,6 +125,14 @@ its current session or engine revision. Concurrent snapshot reads of the same
 surface share one request and a one-second cache. An action invalidates that
 surface's cache. Reading a surface never starts a service.
 
+The Weaver station opts into the panel handoff with
+`?service=body&projection=weaver`. Only after observing a selected,
+projection-enabled receiver ready, the framed panel sends its same-origin
+parent `harmonic-lab-ready` with the selected host and existing CSRF value.
+The parent verifies the frame and origin, then opens the live surface. When
+the operator changes host before the handoff finishes, the panel sends
+`harmonic-lab-host-changed` so the parent discards the old attempt.
+
 Close the event stream when the visitor leaves the station. The gateway
 releases the corresponding SSH process when its HTTP client disconnects.
 Each receiver stream lasts up to five minutes and sends a heartbeat during

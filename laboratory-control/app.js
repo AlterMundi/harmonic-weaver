@@ -1,8 +1,10 @@
 'use strict';
 const $=s=>document.getElementById(s);let data=null,chosen='',csrf='',pending=false,editing=false;
 const labels={guitar:'Guitarra',audio:'Spatializer',body:'Weaver · HarMoCAP · Shaper'};
-const requestedService=new URLSearchParams(location.search).get('service');
+const params=new URLSearchParams(location.search);
+const requestedService=params.get('service');
 const stationService=Object.hasOwn(labels,requestedService)?requestedService:null;
+const projectedSurface=params.get('projection')==='weaver'&&stationService==='body'?'weaver':null;
 const inProgress=job=>['queued','starting'].includes(job?.phase);
 let stationOpened=false,refreshing=false;
 if(stationService){
@@ -72,6 +74,10 @@ async function refresh(){
    const h=selected(),s=h?.services.find(entry=>entry.id===stationService);
    if(!h)notice(data.hosts.length?'Elegí el equipo donde querés usar este instrumento.':'Esta mesa todavía no tiene un equipo configurado.');
    showStationState(h,s);
+   if(projectedSurface&&parent!==window&&h?.online&&s?.status==='ready'&&
+      h.projectionSurfaces?.includes(projectedSurface)){
+    parent.postMessage({type:'harmonic-lab-ready',surface:projectedSurface,host:h.id,csrf},location.origin);
+   }
    if(!stationOpened&&h){
     stationOpened=true;
     autoStart=Boolean(h.online&&s?.enabled&&s.installed&&s.status==='stopped'&&!inProgress(h.job));
@@ -83,7 +89,14 @@ async function refresh(){
 }
 async function post(url,body){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Lab-CSRF':csrf},body:JSON.stringify(body)});const result=await r.json();if(!r.ok)throw Error(result.error);return result;}
 async function begin(service){pending=true;render();notice('Solicitando inicio…');try{await post('api/start',{host:chosen,service,id:crypto.randomUUID()});notice(stationService?'Preparando '+labels[stationService]+'…':'Inicio solicitado. El estado se actualizará cuando cada interfaz esté lista.');await refresh();}catch(e){notice(stationService?'No se pudo confirmar el inicio. Consultá el estado antes de volver a intentar.':e.message+' No se repitió la acción.');}finally{pending=false;render();}}
-$('start-all').onclick=()=>begin('all');$('refresh').onclick=refresh;$('host').onchange=()=>{chosen=$('host').value;editing=false;notice('');render();if(stationService)void refresh();};$('profile').oninput=()=>{editing=true;};
+$('start-all').onclick=()=>begin('all');$('refresh').onclick=refresh;
+$('host').onchange=()=>{
+ chosen=$('host').value;editing=false;notice('');render();
+ if(projectedSurface&&parent!==window)
+  parent.postMessage({type:'harmonic-lab-host-changed',surface:projectedSurface},location.origin);
+ if(stationService)void refresh();
+};
+$('profile').oninput=()=>{editing=true;};
 $('profile').onsubmit=async e=>{e.preventDefault();const h=selected();if(!h)return;const profile=structuredClone(h.profile),env=profile.environment||{};profile.services=Object.fromEntries([...document.querySelectorAll('[data-service]')].map(x=>[x.dataset.service,x.checked]));env.HARMONIC_LAB_AUDIO_BACKEND=$('backend').value;env.HARMONIC_SHAPER_DEVICE=$('device').value;
  const input=$('input-device').value,output=$('output-device').value;
  if(h.profile.environment?.BEACON_INPUT_DEVICE!==undefined){env.BEACON_INPUT_DEVICE=input;env.BEACON_OUTPUT_DEVICE=output;}
