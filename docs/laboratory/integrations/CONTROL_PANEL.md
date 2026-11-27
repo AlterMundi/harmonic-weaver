@@ -524,8 +524,8 @@ that condition rather than inventing success or opening a closed port.
 ## Source, deployment and recovery
 
 The pending Legion receiver candidate is the Weaver branch at
-`ee6587bc17cc`. The retained receiving archive starts with `067d79e9df21`.
-It carries the 18 changed receiver source files and the fixed agent.
+`134faf292fa8`. The retained receiving archive starts with `8c2ca43069b2`.
+It carries the 19 changed receiver source files and the fixed agent.
 The offline read-only receiver check verifies the candidate hashes and
 distinguishes baseline files, already-current files and local
 divergence, including on a partially updated checkout. Its controlled
@@ -538,6 +538,11 @@ itself and reports Legion offline. The established Linux SSH path
 returns “No route to host” through the existing ZeroTier interface,
 so the receiver checkout, physical devices and real instrument trial
 remain unobserved in this pass.
+
+The camera adapter accepts legacy opens by device index and only forwards
+an expected revision when the caller supplies one. Typed A2UI opens still
+check their observed source revision. The regression and the baseline
+comparison use a synthetic camera, without capture.
 
 `laboratory-control/index.html` and `app.js` are the single frontend source;
 `backend/main.js` is the Node24 HTTP adapter; `backend/agent.py` is the receiving
