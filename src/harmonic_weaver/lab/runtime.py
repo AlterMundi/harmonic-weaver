@@ -103,6 +103,13 @@ class LaboratoryRuntime:
                 settings = PerceptionSettings.model_validate(job["perception"])
                 self._activate_video(job, settings, autoplay=False, library_id=job["media_id"] if job.get("cached_only") else None)
 
+    def prepare_inbox_video(self, *, media_id, previous_job_id, source_revision, settings):
+        with self._source_lock:
+            self._expect_source(source_revision)
+            if self.kind == "camera":
+                raise ValueError("Apagá la cámara antes de preparar seguimiento de video.")
+            self.library.prepare_inbox(media_id, previous_job_id, settings)
+
     def open_saved_video(self, *, media_id, source_revision):
         with self._source_lock:
             self._expect_source(source_revision)

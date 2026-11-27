@@ -392,6 +392,68 @@ def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
         store.close()
 
 
+def test_harmocap_prepares_only_staged_video_and_leaves_source_unselected(tmp_path, monkeypatch):
+    from harmonic_weaver.lab.contracts import PerceptionSettings
+    from harmonic_weaver.lab.media import VideoLibrary
+    from harmonic_weaver.lab.runtime import LaboratoryRuntime
+    from harmonic_weaver.lab.store import SessionStore
+    from tests.test_lab_media import FakeWorker
+
+    store = SessionStore(tmp_path)
+    library = VideoLibrary(tmp_path, worker_factory=FakeWorker)
+    runtime = LaboratoryRuntime(store, library=library)
+    monkeypatch.setattr(runtime, "start", lambda: None)
+    model = tmp_path / "checkpoint.pt"
+    model.write_bytes(b"model")
+    settings = PerceptionSettings(checkpoint=str(model))
+    inbox = tmp_path / "video-inbox"
+    inbox.mkdir()
+    video = inbox / "guitar test.mp4"
+    video.write_bytes(b"first")
+    (inbox / "elsewhere.mp4").symlink_to(model)
+    (inbox / "notes.txt").write_text("Private")
+    app = create_app(tmp_path, store=store, runtime=runtime, perception=settings)
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        native = "/api/lab/controls"
+        surface = "/api/a2ui/harmocap"
+        with client.websocket_connect("ws://127.0.0.1" + surface + "/live") as other:
+            initial = other.receive_json()[0]["createSurface"]
+            picker = next(c for c in initial["components"] if c["id"] == "inbox_video")
+            assert [item["label"] for item in picker["options"]] == [video.name]
+            assert str(tmp_path) not in str(initial)
+            previous = initial["dataModel"]["inboxVideo"][0]
+            video.write_bytes(b"replaced")
+            command = {"action": "prepareInboxVideo", "session_id": store.state.session_id,
+                       "source_revision": 0, "previous_job_id": None, "media_id": previous}
+            assert client.post(native, json=command).status_code == 409
+            assert library.jobs == {}
+            selected = client.get(native).json()["video_preparation"]["choices"][0]["id"]
+            action = {"name": "prepareInboxVideo", "sourceComponentId": "prepare_inbox_video",
+                      "surfaceId": "harmocap", "timestamp": "2026-11-27T00:00:00Z",
+                      "context": {"sessionId": store.state.session_id, "sourceRevision": 0,
+                                  "previousJobId": "", "inboxVideo": [selected]}}
+            assert client.post(surface + "/actions", json={"version": "1.0", "action": action}).status_code == 200
+            job_id = next(iter(library.jobs))
+            library.jobs[job_id].thread.join(timeout=3)
+            assert library.snapshot(job_id)["status"] == "ready"
+            for _ in range(3):
+                changes = other.receive_json()
+                if "Seguimiento listo para usar" in str(changes):
+                    break
+            assert "Seguimiento listo para usar" in str(changes)
+            assert runtime.kind is None
+            assert runtime.source_revision == 0
+            assert client.post(native, json={**command, "media_id": selected}).status_code == 409
+            assert client.post(native, json={"action": "cancelInboxVideo", "session_id": store.state.session_id,
+                                             "job_id": "1" * 32}).status_code == 409
+            result = client.post(native, json={"action": "selectTrackedSource", "session_id": store.state.session_id,
+                                               "job_id": job_id, "source_revision": 0})
+            assert result.status_code == 200
+            assert runtime.job_id == job_id and not runtime.transport.playing
+    store.close()
+
+
 def test_harmocap_host_camera_shares_device_lifecycle_without_exposing_frames(tmp_path, monkeypatch):
     from contextlib import closing
     from harmonic_weaver.lab.capture import CaptureSession

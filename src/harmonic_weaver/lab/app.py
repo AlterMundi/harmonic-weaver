@@ -454,7 +454,7 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
         return state
 
     app.include_router(a2ui_router(session, snapshot, spatializer, _local_request, runtime, spatializer_write,
-                                  host_camera=host_camera, capture=capture, exports=exports))
+                                  host_camera=host_camera, capture=capture, exports=exports, perception=perception))
 
     def current_controls():
         state = snapshot()
@@ -464,6 +464,8 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
             result["host_camera"] = host_camera.projection(state["source"])
         if runtime is not None and state["source"].get("kind") != "camera":
             result["saved_videos"] = runtime.library.saved_choices()
+        if runtime is not None and perception is not None:
+            result["video_preparation"] = runtime.library.inbox_state()
         if capture is not None:
             result["capture"] = capture.projection(state)
             result["takes"] = capture.recent_takes()
@@ -477,7 +479,7 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
     @app.post("/api/lab/controls")
     def change_controls(body: ControlCommand):
         try:
-            apply_control(session, body, runtime, host_camera=host_camera, capture=capture, exports=exports)
+            apply_control(session, body, runtime, host_camera=host_camera, capture=capture, exports=exports, perception=perception)
         except RevisionConflict as exc:
             return JSONResponse({"error": "revision_conflict", "detail": str(exc),
                                  "state": current_controls()}, status_code=409)

@@ -9,7 +9,7 @@ from ..a2ui_transport import event_stream, initial_message, local_request, path,
 from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
 from .controls import (
-    CalibrateVideo, History, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
+    CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
     ApplySavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl,
@@ -22,7 +22,7 @@ ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
 TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "stopHostCamera",
                     "selectCameraPerson", "calibrateCameraPerson", "startCapture", "stopCapture",
-                    "prepareTakePreview", "cancelTakeExport", "openSavedVideo"}
+                    "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo"}
 HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", *TRACKING_ACTIONS}
 OPERATIONS = {"apply_master": "setMaster", "apply_output": "setOutputGain", "undo": "undo", "redo": "redo"}
 
@@ -106,6 +106,16 @@ class SavedVideoContext(SourceContext):
     media: list[str] = Field(min_length=1, max_length=1)
 
 
+class InboxVideoContext(SourceContext):
+    inboxVideo: list[str] = Field(min_length=1, max_length=1)
+    previousJobId: str = Field(max_length=32)
+
+
+class CancelInboxContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    inboxJobId: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class StartCameraContext(SourceContext):
     device: list[str] = Field(min_length=1, max_length=1)
     rotation: list[Literal["0", "90", "180", "270"]] = Field(min_length=1, max_length=1)
@@ -151,7 +161,7 @@ class Action(Contract):
     name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
                   "startHostCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
-                  "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport", "openSavedVideo",
+                  "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
                   "applySavedPreset", "savePresetCopy", "setPerformanceControl", "applyMacro"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
@@ -160,7 +170,7 @@ class Action(Contract):
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | PrepareTakeContext | CancelExportContext |
-              SavedVideoContext | SourceContext)
+              SavedVideoContext | InboxVideoContext | CancelInboxContext | SourceContext)
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -494,7 +504,7 @@ def take_controls(takes, export, recording):
     return data, section
 
 
-def tracking_surface(state, tracked_sources, saved_videos, camera, capture):
+def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbox):
     source = state.get("source") or {}
     job = source.get("job") or {}
     status, _ = runtime_state(state)
@@ -555,9 +565,35 @@ def tracking_surface(state, tracked_sources, saved_videos, camera, capture):
             data.update(take_data)
             components.extend(section)
             children.append("takes")
-    children.append("source_operator")
-    components.append({"id": "source_operator", "component": "Text",
-                       "text": "Para preparar otro video, abrí el laboratorio corporal del equipo."})
+    if inbox is not None:
+        labels = {"hashing": "Preparando seguimiento…", "probing": "Preparando seguimiento…",
+                  "building": "Preparando seguimiento…", "ready": "Seguimiento listo para usar",
+                  "error": "No se pudo preparar el seguimiento. Revisá el video y volvé a intentar.",
+                  "cancelled": "Preparación cancelada"}
+        current_job, phase = inbox["job_id"], inbox["status"]
+        if phase in labels:
+            children.append("preparation_status")
+            components.append({"id": "preparation_status", "component": "Text", "text": labels[phase]})
+        if current_job and phase in {"hashing", "probing", "building"}:
+            children.append("cancel_inbox_video")
+            components.extend(button("cancel_inbox_video", "Cancelar preparación", "cancelInboxVideo",
+                                     revision=False, sessionId=path("sessionId"), inboxJobId=current_job))
+        taking = capture and capture["status"] in {"starting", "recording", "stopping"}
+        if inbox["choices"] and not inbox["busy"] and not taking and source.get("kind") != "camera":
+            data["inboxVideo"] = [inbox["choices"][0]["id"]] if len(inbox["choices"]) == 1 else []
+            children.extend(["inbox_video", "prepare_inbox_video"])
+            components.extend([
+                {"id": "inbox_video", "component": "ChoicePicker", "label": "Videos para preparar",
+                 "variant": "mutuallyExclusive", "value": path("inboxVideo"),
+                 "options": [{"label": item["name"], "value": item["id"]} for item in inbox["choices"]]},
+                *button("prepare_inbox_video", "Preparar seguimiento", "prepareInboxVideo", revision=False,
+                        sessionId=path("sessionId"), sourceRevision=path("sourceRevision"),
+                        previousJobId=current_job or "", inboxVideo=path("inboxVideo")),
+            ])
+    if inbox is None or not (inbox["choices"] or inbox["job_id"]):
+        children.append("source_operator")
+        components.append({"id": "source_operator", "component": "Text",
+                           "text": "Agregá un video desde el laboratorio corporal del equipo."})
     video = controls_state(state)["video"]
     if video is None:
         return data, components
@@ -655,9 +691,9 @@ def preset_controls(controls, presets):
 
 
 def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), saved_videos=(), camera=None,
-            capture=None, presets=()):
+            capture=None, presets=(), inbox=None):
     if surface_id == "harmocap":
-        return tracking_surface(state, tracked_sources, saved_videos, camera, capture)
+        return tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbox)
     controls = controls_state(state)
     body, audio = runtime_state(state)
     voices, voice_components = voice_controls(controls["voices"])
@@ -781,8 +817,13 @@ def domain_command(action: Action):
         if (action.name, action.sourceComponentId) != ("selectTrackedSource", "apply_source"):
             raise ValueError("El control no corresponde a la fuente de video.")
         return SelectTrackedSource(**target, source_revision=context.sourceRevision, job_id=context.selectedJob[0])
+    if pair == ("cancelInboxVideo", "cancel_inbox_video") and isinstance(context, CancelInboxContext):
+        return CancelInboxVideo(**target, job_id=context.inboxJobId)
     if isinstance(context, SourceContext):
         target["source_revision"] = context.sourceRevision
+        if pair == ("prepareInboxVideo", "prepare_inbox_video") and isinstance(context, InboxVideoContext):
+            return PrepareInboxVideo(**target, media_id=context.inboxVideo[0],
+                                     previous_job_id=context.previousJobId or None)
         if pair == ("openSavedVideo", "open_saved_video") and isinstance(context, SavedVideoContext):
             return OpenSavedVideo(**target, media_id=context.media[0])
         if pair == ("startCapture", "start_capture") and isinstance(context, StartCaptureContext):
@@ -981,7 +1022,7 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
 
 
 def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None, local_request,
-           runtime=None, spatializer_write=False, *, host_camera=None, capture=None, exports=None):
+           runtime=None, spatializer_write=False, *, host_camera=None, capture=None, exports=None, perception=None):
     endpoints = APIRouter()
     native = APIRouter()
 
@@ -992,8 +1033,11 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
             saved = ()
             camera = None
             recording = None
+            inbox = None
             if surface_id == "harmocap" and runtime is not None:
                 source = state["source"]
+                if perception is not None:
+                    inbox = runtime.library.inbox_state()
                 choices = runtime.library.tracked_choices((source.get("job") or {}).get("id"))
                 if source.get("kind") != "camera":
                     saved = runtime.library.saved_choices()
@@ -1006,7 +1050,7 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                     recording["export"] = exports.projection(take["id"] for take in recording["takes"])
             presets = store.preset_choices() if surface_id == "weaver" else ()
             return surface(state, surface_id, tracked_sources=choices, saved_videos=saved,
-                           camera=camera, capture=recording, presets=presets)
+                           camera=camera, capture=recording, presets=presets, inbox=inbox)
 
         @endpoints.get(f"/{surface_id}")
         def read_surface():
@@ -1029,7 +1073,7 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                     or (action.name in TRACKING_ACTIONS and surface_id != "harmocap")):
                 raise HTTPException(422, "El control no pertenece a este instrumento.")
             try:
-                apply_control(store, domain_command(action), runtime, host_camera=host_camera, capture=capture, exports=exports)
+                apply_control(store, domain_command(action), runtime, host_camera=host_camera, capture=capture, exports=exports, perception=perception)
             except RevisionConflict:
                 return JSONResponse({
                     "message": "El laboratorio cambió en otra interfaz. Revisá el estado y volvé a intentarlo.",

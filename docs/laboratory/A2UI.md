@@ -280,7 +280,11 @@ requires its separately selected fixture.
   take ID and current export ID. Cancel targets only the named job.
   Compatible verified MP4s are reused. Playback, downloads and copy
   destinations still use the native browser workflow.
-  Preparing new videos and manual device indices remain in the native interface.
+  The development HarMoCAP surface prepares or cancels tracking of videos
+  deliberately staged in the workstation's `video-inbox`. A completed job
+  appears in the existing tracked source list. It opens paused only after
+  an explicit selection. Browser uploads and manual device indices remain
+  in the native interface.
 - **Shaper:** master and per-voice gain write the existing Weaver preset.
   Per-voice mute and solo and the Shaper output level use the same preset
   revision checks and share their effects with the ordinary UI.

@@ -1,4 +1,5 @@
 """Weaver operations shared by projections and direct domain clients."""
+from contextlib import nullcontext
 from typing import Annotated, Literal
 import math
 
@@ -116,6 +117,17 @@ class OpenSavedVideo(SourceTarget):
     media_id: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class PrepareInboxVideo(SourceTarget):
+    action: Literal["prepareInboxVideo"] = "prepareInboxVideo"
+    media_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    previous_job_id: str | None = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class CancelInboxVideo(SessionTarget):
+    action: Literal["cancelInboxVideo"] = "cancelInboxVideo"
+    job_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class StartHostCamera(SourceTarget):
     action: Literal["startHostCamera"] = "startHostCamera"
     device_id: str = Field(pattern=r"^cam-[a-f0-9]{32}$")
@@ -171,7 +183,7 @@ class SetFaceFundamental(RevisionTarget):
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetPerformanceControl | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
-                    StartHostCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson |
+                    StartHostCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
                     StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport | ApplySavedPreset | SavePresetCopy,
                     Field(discriminator="action")]
 
@@ -220,7 +232,7 @@ def controls_state(state):
     }
 
 
-def apply_control(store: SessionStore, command: Command, runtime=None, *, host_camera=None, capture=None, exports=None):
+def apply_control(store: SessionStore, command: Command, runtime=None, *, host_camera=None, capture=None, exports=None, perception=None):
     if command.session_id != store.state.session_id:
         raise RevisionConflict("La sesión de laboratorio cambió.")
     if isinstance(command, PresetTarget):
@@ -257,6 +269,16 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         if isinstance(command, StartHostCamera):
             return host_camera.start_named(command.device_id, command.rotation, command.source_revision)
         return host_camera.stop_camera(command.source_revision)
+    if isinstance(command, (PrepareInboxVideo, CancelInboxVideo)):
+        if runtime is None or perception is None:
+            raise ValueError("La preparación de seguimiento no está disponible.")
+        if isinstance(command, CancelInboxVideo):
+            return runtime.library.cancel_inbox(command.job_id)
+        with capture.lock if capture is not None else nullcontext():
+            if capture is not None and capture.recording_active():
+                raise ValueError("Terminá la toma en curso antes de preparar seguimiento.")
+            return runtime.prepare_inbox_video(media_id=command.media_id, previous_job_id=command.previous_job_id,
+                                               source_revision=command.source_revision, settings=perception)
     if isinstance(command, (SelectTrackedSource, OpenSavedVideo)):
         if runtime is None:
             raise ValueError("El motor corporal no está disponible.")

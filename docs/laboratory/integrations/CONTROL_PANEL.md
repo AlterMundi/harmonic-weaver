@@ -185,8 +185,18 @@ An explicit HarMoCAP action can select a named camera, set its orientation,
 and start it on the selected workstation. It can also turn off the active
 camera. The host rejects stale source revisions and changes during recording.
 Opening the table reads availability and starts or reuses the service.
-Camera activation requires a separate action. Preparing new videos and
-fallback by numeric camera index still use the native body lab.
+Camera activation requires a separate action. The HarMoCAP candidate
+also prepares tracked sources from the selected workstation. Create a
+`video-inbox` directory under the Lab's configured data directory to opt
+in and move the complete selected originals there. Only regular supported videos
+up to 512 MiB among the first 64 entries are offered. Originals stay with
+the operator. The room sends a selection identifier and never transfers
+the file, its local path or tracking frames. Preparation uses the
+workstation's existing perception profile and one extraction slot. It
+leaves the current source and transport in place, publishes progress,
+supports cancelling the identified job, and offers the result for explicit
+paused selection. Keep the original available for later replay. Browser
+uploads and numeric camera index fallback still use the native body lab.
 With a recent observation from the current camera, HarMoCAP selects and
 calibrates a tracked person through the same Lab runtime. Weaver reflects
 the current person and confirmed calibration. Changing camera, losing

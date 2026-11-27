@@ -3,10 +3,13 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from dataclasses import dataclass, field
+from hashlib import sha256
 import json
+import os
 from itertools import islice
 from pathlib import Path
 import re
+import stat
 import threading
 from uuid import uuid4
 
@@ -14,6 +17,11 @@ from .cache import CacheCancelled, TrackingCache, atomic_json, cache_identity, s
 from .contracts import MotionFrame, PerceptionSettings
 from .perception import PerceptionWorker
 from .quality import coverage
+from .store import RevisionConflict
+
+
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
+PREPARING = {"hashing", "probing", "building"}
 
 
 @dataclass
@@ -62,6 +70,7 @@ class VideoLibrary:
         self.worker_factory = worker_factory
         self._lock = threading.RLock()
         self.jobs: dict[str, VideoJob] = {}
+        self._inbox_job: tuple[str, str] | None = None
         try:
             self.assets = json.loads(self.index.read_text())
         except (OSError, ValueError):
@@ -69,9 +78,62 @@ class VideoLibrary:
 
     def open(self, path, settings: PerceptionSettings, *, force=False):
         path = Path(path).expanduser().resolve()
-        if not path.is_file() or path.suffix.lower() not in {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}:
+        if not path.is_file() or path.suffix.lower() not in VIDEO_EXTENSIONS:
             raise ValueError("choose an existing video file (mp4/mov/m4v/webm/mkv/avi)")
         return self._start_job(path, settings, self._extract, force)
+
+    def _inbox_entries(self):
+        inbox = self.data_dir / "video-inbox"
+        if inbox.is_symlink():
+            return {}
+        entries = {}
+        try:
+            with os.scandir(inbox) as files:
+                for entry in islice(files, 64):
+                    if entry.name.startswith(".") or Path(entry.name).suffix.lower() not in VIDEO_EXTENSIONS:
+                        continue
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 512 * 1024**2:
+                        continue
+                    identity = (entry.name, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                    ident = sha256(repr(identity).encode()).hexdigest()
+                    entries[ident] = Path(entry.path)
+        except OSError:
+            return {}
+        return entries
+
+    def inbox_state(self):
+        entries = self._inbox_entries()
+        with self._lock:
+            media_id, job_id = self._inbox_job or (None, None)
+            job = self.jobs.get(job_id)
+            choices = [{"id": ident, "name": " ".join(entry.name.split())[:120] or "Video"}
+                       for ident, entry in sorted(entries.items(), key=lambda item: item[1].name.casefold())
+                       if not (job and job.status == "ready" and ident == media_id)]
+            return {"choices": choices, "job_id": job_id, "status": job.status if job else None,
+                    "busy": any(j.status in PREPARING for j in self.jobs.values())}
+
+    def prepare_inbox(self, media_id, previous_job_id, settings):
+        with self._lock:
+            current_id, job_id = self._inbox_job or (None, None)
+            if previous_job_id != job_id:
+                raise RevisionConflict("Cambió la preparación de video.")
+            path = self._inbox_entries().get(media_id)
+            if path is None:
+                raise RevisionConflict("El video cambió en la carpeta de preparación.")
+            if current_id == media_id and self.jobs[job_id].status == "ready":
+                return
+            job = self.open(path, settings)
+            self._inbox_job = (media_id, job["id"])
+
+    def cancel_inbox(self, job_id):
+        with self._lock:
+            if self._inbox_job is None or self._inbox_job[1] != job_id:
+                raise RevisionConflict("Cambió la preparación de video.")
+        self.cancel(job_id)
 
     def open_cached(self, media_id):
         with self._lock:
@@ -91,7 +153,7 @@ class VideoLibrary:
 
     def _start_job(self, path, settings, runner, *arguments, cached_only=False):
         with self._lock:
-            if any(j.status in {"hashing", "probing", "building"} for j in self.jobs.values()):
+            if any(j.status in PREPARING for j in self.jobs.values()):
                 raise ValueError("a video extraction is active; cancel it before starting another")
             job = VideoJob(uuid4().hex, path, settings.model_copy(deep=True), cached_only=cached_only)
             job.requested_device = settings.device
@@ -127,7 +189,7 @@ class VideoLibrary:
 
     def _extract(self, job, force):
         try:
-            media_hash = sha256_file(job.path)
+            media_hash = sha256_file(job.path, cancel=job.cancel_event)
             if job.cancel_event.is_set():
                 raise CacheCancelled("cancelled")
             worker = self.worker_factory()
