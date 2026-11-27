@@ -37,6 +37,16 @@ class SetVoiceSwitch(RevisionTarget):
     enabled: bool
 
 
+class SetVoiceTimbre(RevisionTarget):
+    action: Literal["setVoiceTimbre"] = "setVoiceTimbre"
+    voice: int = Field(ge=1, le=32)
+    ratio: Number
+    detune: Number
+    phase_deg: Number
+    pan: Number
+    shape: Number
+
+
 class SetOutputGain(RevisionTarget):
     action: Literal["setOutputGain"] = "setOutputGain"
     gain: Number = Field(ge=0, le=4)
@@ -271,7 +281,7 @@ class MarkPerformance(SessionTarget):
     action: Literal["markPerformance"] = "markPerformance"
     target: MarkObservation
 
-Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetShaperOutput | SetPerformanceControl |
+Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetVoiceTimbre | SetOutputGain | SetShaperOutput | SetPerformanceControl |
                     SetPauseBehavior | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
@@ -317,7 +327,9 @@ def controls_state(state):
             "expression_window_s", "transient_decay_s", "release_ms", "pause_behavior",
         )},
         "macros": [{key: macro[key] for key in ("id", "label", "value")} for macro in preset["macros"]],
-        "voices": [{key: voice[key] for key in ("id", "label", "gain", "muted", "solo")} for voice in preset["voices"]],
+        "voices": [{key: voice[key] for key in (
+            "id", "label", "gain", "muted", "solo", "ratio", "detune", "phase_deg", "pan", "shape",
+        )} for voice in preset["voices"]],
         "can_undo": state["can_undo"],
         "can_redo": state["can_redo"],
         "source_revision": (state.get("source") or {}).get("revision"),
@@ -491,6 +503,9 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
             raise ValueError("Esa voz ya no pertenece al preset activo.")
         if isinstance(command, SetVoiceSwitch):
             voice[command.control] = command.enabled
+        elif isinstance(command, SetVoiceTimbre):
+            voice.update(ratio=command.ratio, detune=command.detune, phase_deg=command.phase_deg,
+                         pan=command.pan, shape=command.shape)
         else:
             voice["gain"] = command.gain
     return store.edit(Preset.model_validate(document), command.revision)

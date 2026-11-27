@@ -11,7 +11,8 @@ from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Identifier, Number, 
 from .media import INBOX_FILE_LIMIT
 from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain, SetShaperOutput,
-    SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StartIndexedCamera, StopHostCamera,
+    SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, SetVoiceTimbre,
+    StartHostCamera, StartIndexedCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, RecoverTake, PrepareTakePreview, CancelTakeExport,
     CaptureProfileEdition, SelectPreparedTake, SaveTakeProfile, PerformanceControl, PauseBehavior, SetPauseBehavior,
     CopyTakeExport, VerifyTakeCopy,
@@ -74,6 +75,17 @@ class PauseBehaviorContext(Contract):
     sessionId: str = Field(min_length=1, max_length=128)
     revision: int = Field(ge=0, strict=True)
     behavior: list[PauseBehavior] = Field(min_length=1, max_length=1)
+
+
+class VoiceTimbreContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    revision: int = Field(ge=0, strict=True)
+    voice: int = Field(ge=1, le=32)
+    ratio: Number | Annotated[str, Field(max_length=32)]
+    detune: Number
+    phase_deg: Number
+    pan: Number
+    shape: Number
 
 
 class MacroContext(Contract):
@@ -222,7 +234,7 @@ class VerifyCopyContext(CancelExportContext):
 
 
 class Action(Contract):
-    name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
+    name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setVoiceTimbre", "setOutputGain", "undo", "redo",
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
                   "startHostCamera", "startIndexedCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
                   "startCapture", "stopCapture", "recoverTake", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
@@ -232,7 +244,7 @@ class Action(Contract):
     sourceComponentId: str = Field(max_length=96)
     timestamp: AwareDatetime = Field(strict=False)
     context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext |
-              PauseBehaviorContext | MacroContext | MarkPerformanceContext | ShaperOutputContext |
+              PauseBehaviorContext | VoiceTimbreContext | MacroContext | MarkPerformanceContext | ShaperOutputContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | RecoverTakeContext | PrepareTakeContext | CopyExportContext |
@@ -346,6 +358,43 @@ def voice_controls(voices):
                     "setVoiceSwitch", voice=voice_id, control="solo", enabled=not voice["solo"]),
         ])
     return data, [{"id": "voice_gains", "component": "Column", "children": rows}, *components]
+
+
+def voice_timbre_controls(voices):
+    tabs, components, data = [], [], {}
+    for voice in voices:
+        ident = voice["id"]
+        group = f"voice_timbre_{ident}"
+        children = []
+        tabs.append({"title": f"Voz {ident} · {voice['label']}", "child": group})
+        components.append({"id": group, "component": "Column", "children": children})
+        data[group] = {"ratio": str(voice["ratio"])}
+        values = {}
+        for parameter, label, low, high, steps in (
+            ("ratio", "Relación armónica", None, None, None),
+            ("detune", "Desafinación", -.99, 1, 1990),
+            ("phase_deg", "Fase (°)", -360, 360, 720),
+            ("pan", "Paneo", -1, 1, 200),
+            ("shape", "Forma de onda", 0, 1, 100),
+        ):
+            key = f"{parameter}_{ident}"
+            value = values[parameter] = path(f"voiceTimbre/{group}/{parameter}")
+            field = {"id": key, "label": label, "value": value}
+            if parameter == "ratio":
+                field.update(component="TextField", variant="shortText")
+            else:
+                data[group][parameter] = voice[parameter]
+                field.update(component="Slider", min=low, max=high, steps=steps)
+            children.append(key)
+            components.append(field)
+        apply = f"apply_voice_timbre_{ident}"
+        children.append(apply)
+        components.extend(button(apply, "Aplicar timbre", "setVoiceTimbre", voice=ident, **values))
+    return data, [
+        {"id": "voice_timbre_title", "component": "Text", "text": "Timbre por voz"},
+        {"id": "voice_timbre_tabs", "component": "Tabs", "tabs": tabs},
+        *components,
+    ]
 
 
 def video_control(video):
@@ -1019,6 +1068,10 @@ def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), 
     data.update(performance)
     components[0]["children"].append("performance_controls")
     components.extend(performance_section)
+    timbre, timbre_section = voice_timbre_controls(controls["voices"])
+    data["voiceTimbre"] = timbre
+    components[0]["children"].extend(["voice_timbre_title", "voice_timbre_tabs"])
+    components.extend(timbre_section)
     preset_data, library = preset_controls(controls, presets)
     data.update(preset_data)
     components[0]["children"].append("preset_library")
@@ -1093,6 +1146,15 @@ def domain_command(action: Action):
         return SetPerformanceControl(**target, revision=context.revision, control=context.control, value=context.value)
     if isinstance(context, PauseBehaviorContext) and pair == ("setPauseBehavior", "apply_pause_behavior"):
         return SetPauseBehavior(**target, revision=context.revision, behavior=context.behavior[0])
+    if isinstance(context, VoiceTimbreContext) and pair == ("setVoiceTimbre", f"apply_voice_timbre_{context.voice}"):
+        ratio = context.ratio
+        if isinstance(ratio, str):
+            try:
+                ratio = float(ratio.replace(",", "."))
+            except ValueError as exc:
+                raise ValueError("Ingresá una relación armónica numérica.") from exc
+        return SetVoiceTimbre(**target, revision=context.revision, voice=context.voice, ratio=ratio,
+                              detune=context.detune, phase_deg=context.phase_deg, pan=context.pan, shape=context.shape)
     if isinstance(context, MacroContext) and pair == ("applyMacro", "apply_macro_" + context.macroId):
         return ApplyMacro(**target, revision=context.revision, macro_id=context.macroId, value=context.value)
     if isinstance(context, PresetContext):

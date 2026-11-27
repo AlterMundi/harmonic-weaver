@@ -79,6 +79,9 @@ def test_a2ui_voice_mix_reaches_shaper_offline_pcm(tmp_path):
         assert action(client, "setPerformanceControl", "apply_fundamental_hz", revision+3,
                       control="fundamental_hz", value=44.4).status_code == 200
         tuned = Preset.model_validate(client.get("/api/state").json()["preset"])
+        assert action(client, "setVoiceTimbre", "apply_voice_timbre_2", revision+4,
+                      voice=2, ratio="2.25", detune=0, phase_deg=15, pan=.35, shape=.4).status_code == 200
+        timbre = Preset.model_validate(client.get("/api/state").json()["preset"])
     assert changed.model_dump()["voices"][1:] == initial.model_dump()["voices"][1:]
 
     def render(preset, data):
@@ -115,6 +118,7 @@ def test_a2ui_voice_mix_reaches_shaper_offline_pcm(tmp_path):
     _, solo_targets, _, _ = render(solo, tmp_path / "solo")
     output_audio, output_targets, _, output_hz = render(output, tmp_path / "output")
     tuned_audio, tuned_targets, _, tuned_hz = render(tuned, tmp_path / "tuned")
+    timbre_audio, timbre_targets, _, timbre_hz = render(timbre, tmp_path / "timbre")
     assert original_first and not adjusted_first
     assert np.max(original_targets[:, 0]) > 0
     assert not np.any(adjusted_targets[:, 0])
@@ -130,3 +134,6 @@ def test_a2ui_voice_mix_reaches_shaper_offline_pcm(tmp_path):
     assert len(output_hz) and len(output_hz) == len(tuned_hz)
     np.testing.assert_allclose(tuned_hz, output_hz * (44.4 / 40.4), rtol=1e-6)
     assert np.max(np.abs(output_audio - tuned_audio)) > 1e-5
+    np.testing.assert_allclose(timbre_targets, tuned_targets)
+    np.testing.assert_allclose(timbre_hz, tuned_hz + 44.4 * .25, rtol=1e-6)
+    assert np.max(np.abs(timbre_audio - tuned_audio)) > 1e-5

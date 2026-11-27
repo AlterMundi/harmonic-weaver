@@ -18,6 +18,7 @@ LAUNCHER=HOME/'Projects/harmonic-weaver/scripts/open-harmonic-lab.py'
 SERVICES={'guitar':(18879,'Guitarra'),'audio':(5050,'Spatializer'),'body':(8765,'Weaver · HarMoCAP · Shaper'),'router':(8767,'Ruteos de Weaver')}
 PROJECTION_SURFACES = frozenset({'weaver', 'shaper', 'rostro', 'harmocap', 'spatializer', 'guitar', 'router'})
 PROJECTION_LIMIT = 120 * 1024
+WEAVER_PROJECTION_LIMIT = 224 * 1024
 PREVIEW_RANGE_LIMIT = 4 * 1024**2
 TAKE_DOWNLOAD_LIMIT = 512 * 1024**2
 PRESET_FILE_LIMIT = 256 * 1024
@@ -74,6 +75,7 @@ def stream_projection(request):
             or surface not in PROJECTION_SURFACES):
         raise ValueError('Superficie del laboratorio no admitida')
     connection, query = projection_receiver(request, surface, 12)
+    limit = WEAVER_PROJECTION_LIMIT if surface == 'weaver' else PROJECTION_LIMIT
     if connection is None:
         raise ValueError('Esta sesión de Ruteos ya no está disponible')
     try:
@@ -84,10 +86,10 @@ def stream_projection(request):
             raise ValueError('La proyección del instrumento no está disponible')
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
-            line = response.readline(PROJECTION_LIMIT + 1)
+            line = response.readline(limit + 1)
             if not line:
                 return
-            if len(line) > PROJECTION_LIMIT or not line.endswith(b'\n'):
+            if len(line) > limit or not line.endswith(b'\n'):
                 raise ValueError('Actualización del instrumento inválida')
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
@@ -244,8 +246,9 @@ def project(request, *, timeout=6):
         if response.status not in {200, 409}:
             status = response.status if response.status in {403, 422, 503} else 503
             return {'status': status, 'payload': {'message': 'El instrumento no pudo responder.'}}
-        content = response.read(PROJECTION_LIMIT + 1)
-        if (len(content) > PROJECTION_LIMIT
+        limit = WEAVER_PROJECTION_LIMIT if surface == 'weaver' else PROJECTION_LIMIT
+        content = response.read(limit + 1)
+        if (len(content) > limit
                 or response.getheader('Content-Type', '').split(';', 1)[0] != 'application/json'):
             raise ValueError('Respuesta del instrumento inválida')
         return {'status': response.status, 'payload': json.loads(content)}

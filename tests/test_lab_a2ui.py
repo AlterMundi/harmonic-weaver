@@ -344,6 +344,32 @@ def test_gain_input_is_tied_to_the_existing_voice(tmp_path):
         assert action(client, "setVoiceGain", "apply_gain_2", revision, voice=2, gain=0.0).status_code == 409
 
 
+def test_weaver_voice_timbre_uses_verified_voice_and_preset_revision(tmp_path):
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        with client.websocket_connect("ws://127.0.0.1/api/a2ui/weaver/live") as peer:
+            view = peer.receive_json()[0]["createSurface"]
+            revision = view["dataModel"]["revision"]
+            first = view["dataModel"]["voiceTimbre"]["voice_timbre_1"]
+            fields = dict(voice=2, ratio="2,25", detune=.2, phase_deg=90, pan=-.35, shape=.6)
+            assert action(client, "setVoiceTimbre", "apply_voice_timbre_1", revision, **fields).status_code == 422
+            assert action(client, "setVoiceTimbre", "apply_voice_timbre_2", revision,
+                          **{**fields, "ratio": "nan"}).status_code == 422
+            assert action(client, "setVoiceTimbre", "apply_voice_timbre_2", revision,
+                          **{**fields, "shape": 1.1}).status_code == 422
+            result = action(client, "setVoiceTimbre", "apply_voice_timbre_2", revision, **fields)
+            assert result.status_code == 200, result.text
+            model = peer.receive_json()[0]["updateDataModel"]["value"]["voiceTimbre"]
+            assert model["voice_timbre_2"] == {
+                "ratio": "2.25", "detune": .2, "phase_deg": 90, "pan": -.35, "shape": .6,
+            }
+            assert model["voice_timbre_1"] == first
+            assert action(client, "setVoiceTimbre", "apply_voice_timbre_2", revision, **fields).status_code == 409
+            voice = client.get("/api/state").json()["preset"]["voices"][1]
+            assert (voice["ratio"], voice["detune"], voice["phase_deg"], voice["pan"], voice["shape"]) == (
+                2.25, .2, 90, -.35, .6,
+            )
+
+
 def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
     from pathlib import Path
     from time import sleep

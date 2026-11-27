@@ -132,6 +132,23 @@ device-free test used HarMoCAP's synthetic replay and the actual Shaper PCM
 kernel. Legion's established route remained unreachable, so installation
 and listening are pending.
 
+## Weaver voice timbre
+
+**Timbre por voz** selects the existing voice by ID. Its ratio, detuning,
+phase, pan and waveform are applied as one preset edit. The normal preset
+and router validation still apply. The native tab stays on its current
+page when changing voices. Drafts and navigation are local to each viewer.
+
+The receiver allows up to 224 KiB per Weaver projection and the gateway
+allows a 256 KiB Weaver reply, including the agent wrapper. Other instrument
+projection limits are unchanged. A Chromium roundtrip streamed a 137,019-byte
+snapshot for 32 voices with long Unicode names. The native table applied
+voice 2's ratio as 2.25, entered as `2,25`, and the separate web view
+observed the confirmed change. Shaper's physical-device-free PCM test
+confirmed the expected frequency offset. The Lab suite passed 43 tests and
+the Holodeck native model passed six. Installation of the Lab, receiver,
+gateway and Holodeck changes is pending.
+
 ## HarMoCAP capture and export profiles
 
 The qualified HarMoCAP source projects the existing capture-profile library

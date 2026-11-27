@@ -14,6 +14,8 @@ const presetFileLimit=256*1024;
 const previewRangeLimit=4*1024*1024;
 const previewFileLimit=512*1024*1024;
 const projectionSurfaces=new Set(['weaver','shaper','rostro','harmocap','spatializer','guitar','router']);
+const responseLimit=128*1024;
+const weaverResponseLimit=256*1024;
 function config(){const x=JSON.parse(fs.readFileSync(path.join(state,'control.json'),'utf8'));if(!Array.isArray(x.hosts)||x.hosts.length>8)throw Error('Invalid receiving configuration');return x;}
 function host(id){return config().hosts.find(x=>x.id===id);}
 function connectReceiver(h,request,attachment){
@@ -27,11 +29,18 @@ function connectReceiver(h,request,attachment){
  return child;
 }
 function invoke(h,request,attachment){return new Promise((resolve,reject)=>{
- const child=connectReceiver(h,request,attachment);let out='';
+ const child=connectReceiver(h,request,attachment),chunks=[];
+ const limit=request.service==='weaver'&&['projection-read','projection-action'].includes(request.op)
+   ? weaverResponseLimit : responseLimit;
+ let size=0;
  const timer=setTimeout(()=>{child.kill('SIGTERM');reject(Error('No se pudo confirmar la respuesta del equipo. No se repitió la acción.'));},16000);
- child.stdout.on('data',b=>{out+=b;if(out.length>131072){child.kill();reject(Error('Respuesta inválida del equipo'));}});
+ child.stdout.on('data',chunk=>{
+  size+=chunk.length;
+  if(size>limit){child.kill();reject(Error('Respuesta inválida del equipo'));return;}
+  chunks.push(chunk);
+ });
  child.on('error',e=>{clearTimeout(timer);reject(e)});
- child.on('close',code=>{clearTimeout(timer);try{const r=JSON.parse(out);if(!r.ok)throw Error(r.error);resolve(r.data);}catch(e){reject(Error(code?'No se puede conectar con este equipo.':e.message));}});
+ child.on('close',code=>{clearTimeout(timer);try{const r=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!r.ok)throw Error(r.error);resolve(r.data);}catch(e){reject(Error(code?'No se puede conectar con este equipo.':e.message));}});
  });}
 function json(res,code,data){res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data));}
 function rawBody(req){return new Promise((resolve,reject)=>{let s='';req.on('data',b=>{s+=b;if(s.length>16384){reject(Error('Solicitud demasiado grande'));req.destroy();}});req.on('end',()=>{try{resolve(JSON.parse(s||'{}'))}catch{reject(Error('Solicitud inválida'))}});});}
@@ -62,7 +71,7 @@ function streamProjection(res,h,surface,binding){
   if(res.destroyed)return;
   if(!res.headersSent){
    initial=Buffer.concat([initial,chunk]);
-   if(initial.length>131072){child.kill('SIGTERM');return;}
+   if(initial.length>(surface==='weaver'?weaverResponseLimit:responseLimit)){child.kill('SIGTERM');return;}
    if(initial.length<7)return;
    if(!initial.subarray(0,7).equals(Buffer.from('data: ['))){child.kill('SIGTERM');return;}
    clearTimeout(first);
