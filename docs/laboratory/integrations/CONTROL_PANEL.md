@@ -206,6 +206,16 @@ The Weaver station opts into the panel handoff with
 output level and voice gain, mute and solo through the same preset
 revision writer as Weaver. It does not expose body or video controls.
 The Weaver table opens HarMoCAP with `?service=body&projection=harmocap`.
+The HarMoCAP web reader can stage a browser-selected file in the same
+opt-in preparation queue. The device-local route accepts one upload at
+a time with the observed session and source revision. The browser queue
+holds up to eight files or 512 MiB total. Originals remain available to
+the tracking library. Archive or remove unused originals from
+`video-inbox/browser` only after checking that saved videos no longer
+refer to them. Upload merely stages a file. The typed preparation and
+selection actions are separate. An isolated receiving test and Chromium
+covered the path. Adoption by the running body service remains pending.
+
 The receiver must confirm the HarMoCAP projection independently from Weaver.
 The native link on that panel opens `?mode=a2ui&surface=harmocap` on the selected
 workstation. Start or reuse the shared body service through its configured
