@@ -81,6 +81,11 @@ class SelectTrackedSource(SourceTarget):
     job_id: str = Field(min_length=1, max_length=128)
 
 
+class OpenSavedVideo(SourceTarget):
+    action: Literal["openSavedVideo"] = "openSavedVideo"
+    media_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class StartHostCamera(SourceTarget):
     action: Literal["startHostCamera"] = "startHostCamera"
     device_id: str = Field(pattern=r"^cam-[a-f0-9]{32}$")
@@ -135,7 +140,7 @@ class SetFaceFundamental(RevisionTarget):
 
 
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | History |
-                    SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource |
+                    SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson |
                     StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport,
                     Field(discriminator="action")]
@@ -207,9 +212,11 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
         if isinstance(command, StartHostCamera):
             return host_camera.start_named(command.device_id, command.rotation, command.source_revision)
         return host_camera.stop_camera(command.source_revision)
-    if isinstance(command, SelectTrackedSource):
+    if isinstance(command, (SelectTrackedSource, OpenSavedVideo)):
         if runtime is None:
             raise ValueError("El motor corporal no está disponible.")
+        if isinstance(command, OpenSavedVideo):
+            return runtime.open_saved_video(media_id=command.media_id, source_revision=command.source_revision)
         return runtime.select_tracked_source(job_id=command.job_id, source_revision=command.source_revision)
     if isinstance(command, CameraPersonTarget):
         if runtime is None:

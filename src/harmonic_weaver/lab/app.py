@@ -461,6 +461,8 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
         result = controls_state(state)
         if host_camera is not None:
             result["host_camera"] = host_camera.projection(state["source"])
+        if runtime is not None and state["source"].get("kind") != "camera":
+            result["saved_videos"] = runtime.library.saved_choices()
         if capture is not None:
             result["capture"] = capture.projection(state)
             result["takes"] = capture.recent_takes()

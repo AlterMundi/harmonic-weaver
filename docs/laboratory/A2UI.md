@@ -239,6 +239,11 @@ requires its separately selected fixture.
   already in memory and puts the selected video in pause. The same operation
   is available at `POST /api/lab/controls` with `session_id`,
   `source_revision`, and the ready `job_id`. The HarMoCAP surface also lets
+  operators open a video from the workstation's persisted tracking library.
+  `openSavedVideo` takes `session_id`, `source_revision`, and the indexed
+  `media_id`. The Lab verifies the original and the stored generation and
+  restores the selection paused, without invoking the tracker. The projection
+  carries the basename and ID only. The HarMoCAP surface also lets
   operators choose a named host camera and orientation, explicitly start it,
   and turn it off. `startHostCamera` and `stopHostCamera` go through the
   shared source writer, using the same revision and recording lock as the

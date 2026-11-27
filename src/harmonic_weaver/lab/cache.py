@@ -16,10 +16,12 @@ class CacheCancelled(RuntimeError):
     pass
 
 
-def sha256_file(path):
+def sha256_file(path, *, cancel=None):
     digest = hashlib.sha256()
     with Path(path).open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            if cancel is not None and cancel.is_set():
+                raise CacheCancelled("cancelled")
             digest.update(chunk)
     return digest.hexdigest()
 

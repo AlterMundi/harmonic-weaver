@@ -82,3 +82,70 @@ def test_failed_gpu_generation_keeps_cache_and_cpu_uses_separate_key(tmp_path):
     assert cpu["effective_device"]=="cpu"
     assert (tmp_path/"data/tracking-attempts.jsonl").is_file()
     library.close()
+
+
+def test_saved_video_uses_verified_tracking_after_restart(tmp_path):
+    from contextlib import closing
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from harmonic_weaver.lab.app import create_app
+    from harmonic_weaver.lab.routing import PreparedRoutes
+    from harmonic_weaver.lab.runtime import LaboratoryRuntime
+    from harmonic_weaver.lab.store import SessionStore
+
+    clip = tmp_path / "local" / "ensayo.mp4"
+    clip.parent.mkdir()
+    clip.write_bytes(b"test clip")
+    checkpoint = tmp_path / "fixture.pt"
+    checkpoint.write_bytes(b"test model")
+    data = tmp_path / "lab"
+    first = VideoLibrary(data, worker_factory=FakeWorker)
+    original = wait(first, first.open(clip, PerceptionSettings(checkpoint=str(checkpoint))))
+    first.close()
+    checkpoint.unlink()
+    media_id = original["media_id"]
+
+    def reject_inference():
+        raise AssertionError("Saved-video selection must not instantiate a worker")
+
+    saved = VideoLibrary(data, worker_factory=reject_inference)
+    silent = SimpleNamespace(start=lambda: None, close=lambda: None, submit=lambda *args: None,
+                             snapshot=lambda: {"shaper": {"applied_revision": -1, "audio_disabled": True}})
+    with closing(SessionStore(data, prepare=PreparedRoutes)) as store:
+        runtime = LaboratoryRuntime(store, library=saved, camera=SimpleNamespace(close=lambda: None), audio=silent)
+        with TestClient(create_app(data, store=store, runtime=runtime), base_url="http://127.0.0.1") as client:
+            route = "/api/a2ui/harmocap"
+            response = client.get(route)
+            assert str(clip.parent) not in response.text
+            initial = response.json()[0]["createSurface"]
+            picker = next(entry for entry in initial["components"] if entry["id"] == "saved_video")
+            assert picker["options"] == [{"value": media_id, "label": "ensayo.mp4"}]
+            context = {"sessionId": store.state.session_id, "sourceRevision": initial["dataModel"]["sourceRevision"],
+                       "media": [media_id]}
+            command = {"version": "1.0", "action": {"name": "openSavedVideo", "surfaceId": "harmocap",
+                "sourceComponentId": "open_saved_video", "timestamp": "2026-11-27T00:00:00Z", "context": context}}
+            assert client.post(route + "/actions", json=command).status_code == 200
+            current = wait(saved, {"id": runtime.job_id})
+            assert current["cached_only"] and current["cache_hit"] and current["generation"] == original["generation"]
+            assert client.post(route + "/actions", json=command).status_code == 409
+            weaver = client.get("/api/a2ui/weaver").json()[0]["createSurface"]["dataModel"]
+            assert weaver["video"]["jobId"] == current["id"] and not weaver["video"]["playing"]
+            assert store.last_video()["library_id"] == media_id
+
+    reloaded = VideoLibrary(data, worker_factory=reject_inference)
+    with closing(SessionStore(data, prepare=PreparedRoutes)) as store:
+        runtime = LaboratoryRuntime(store, library=reloaded, camera=SimpleNamespace(close=lambda: None), audio=silent)
+        runtime.restore_video()
+        restored = wait(reloaded, {"id": runtime.job_id})
+        assert restored["cached_only"] and restored["generation"] == original["generation"]
+        assert not runtime.transport.playing
+        runtime.close()
+
+    reloaded = VideoLibrary(data, worker_factory=reject_inference)
+    clip.write_bytes(b"changed contents with the same filename")
+    bad = reloaded.open_cached(media_id)
+    reloaded.jobs[bad["id"]].thread.join(timeout=3)
+    state = reloaded.snapshot(bad["id"])
+    assert state["status"] == "error" and "cambió" in state["error"]
+    assert reloaded.list_assets()[0]["generation"] == original["generation"]
+    reloaded.close()

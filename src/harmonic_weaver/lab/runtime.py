@@ -69,7 +69,10 @@ class LaboratoryRuntime:
         video = self.store.last_video()
         if video and self.kind is None:
             try:
-                self.open_video(video["path"], PerceptionSettings.model_validate(video["perception"]))
+                if video.get("library_id"):
+                    self.open_saved_video(media_id=video["library_id"], source_revision=self.source_revision)
+                else:
+                    self.open_video(video["path"], PerceptionSettings.model_validate(video["perception"]))
             except (ValueError, OSError, KeyError) as exc:
                 self.restore_error = f"No se pudo recuperar el último video: {exc}"
 
@@ -98,9 +101,22 @@ class LaboratoryRuntime:
             job = self.library.tracked_job(job_id)
             if self.kind != "video" or self.job_id != job_id:
                 settings = PerceptionSettings.model_validate(job["perception"])
-                self._activate_video(job, settings, autoplay=False)
+                self._activate_video(job, settings, autoplay=False, library_id=job["media_id"] if job.get("cached_only") else None)
 
-    def _activate_video(self, job, settings, *, autoplay=None):
+    def open_saved_video(self, *, media_id, source_revision):
+        with self._source_lock:
+            self._expect_source(source_revision)
+            if self.kind == "camera":
+                raise ValueError("Apagá la cámara antes de elegir un video.")
+            if self.kind == "video":
+                current = self.library.snapshot(self.job_id)
+                if current.get("media_id") == media_id and current["status"] == "ready":
+                    return current
+            job = self.library.open_cached(media_id)
+            settings = PerceptionSettings.model_validate(job["perception"])
+            return self._activate_video(job, settings, autoplay=False, library_id=media_id)
+
+    def _activate_video(self, job, settings, *, autoplay=None, library_id=None):
         self.camera.close()
         with self._lock:
             self.kind, self.job_id = "video", job["id"]
@@ -115,7 +131,10 @@ class LaboratoryRuntime:
             self._autoplay_pending = self.store.source_preferences()["autoplay_video"] if autoplay is None else autoplay
             self._reset()
             self.store.record_event("source", {"kind":"video", "job":job, "perception":settings.model_dump()})
-        self.store.remember_video({"path": job["path"], "perception": settings.model_dump()})
+        remembered = {"path": job["path"], "perception": settings.model_dump()}
+        if library_id is not None:
+            remembered["library_id"] = library_id
+        self.store.remember_video(remembered)
         self.restore_error = None
         return job
 

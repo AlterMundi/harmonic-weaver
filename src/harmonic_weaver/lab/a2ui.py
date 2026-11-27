@@ -9,7 +9,7 @@ from ..a2ui_transport import event_stream, initial_message, local_request, path,
 from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
 from .controls import (
-    CalibrateVideo, History, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
+    CalibrateVideo, History, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
     SpatializerChange, apply_control, controls_state, spatializer_controls,
@@ -21,7 +21,7 @@ ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
 TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "stopHostCamera",
                     "selectCameraPerson", "calibrateCameraPerson", "startCapture", "stopCapture",
-                    "prepareTakePreview", "cancelTakeExport"}
+                    "prepareTakePreview", "cancelTakeExport", "openSavedVideo"}
 HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", *TRACKING_ACTIONS}
 OPERATIONS = {"apply_master": "setMaster", "apply_output": "setOutputGain", "undo": "undo", "redo": "redo"}
 
@@ -70,6 +70,10 @@ class TrackedSourceContext(SourceContext):
     selectedJob: list[str] = Field(min_length=1, max_length=1)
 
 
+class SavedVideoContext(SourceContext):
+    media: list[str] = Field(min_length=1, max_length=1)
+
+
 class StartCameraContext(SourceContext):
     device: list[str] = Field(min_length=1, max_length=1)
     rotation: list[Literal["0", "90", "180", "270"]] = Field(min_length=1, max_length=1)
@@ -115,13 +119,14 @@ class Action(Contract):
     name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
                   "startHostCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
-                  "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport"]
+                  "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport", "openSavedVideo"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
     context: (ActionContext | VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | SelectCameraContext | CalibrateCameraContext |
-              StartCaptureContext | StopCaptureContext | PrepareTakeContext | CancelExportContext | SourceContext)
+              StartCaptureContext | StopCaptureContext | PrepareTakeContext | CancelExportContext |
+              SavedVideoContext | SourceContext)
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -455,13 +460,17 @@ def take_controls(takes, export, recording):
     return data, section
 
 
-def tracking_surface(state, tracked_sources, camera, capture):
+def tracking_surface(state, tracked_sources, saved_videos, camera, capture):
     source = state.get("source") or {}
     job = source.get("job") or {}
     status, _ = runtime_state(state)
     if source.get("kind") == "video":
-        status = {"ready": "Seguimiento de video listo", "error": "No se pudo preparar el seguimiento del video",
-                  "cancelled": "Seguimiento cancelado"}.get(job.get("status"), "Preparando seguimiento del video")
+        cached = job.get("cached_only", False)
+        failure = ("No se pudo recuperar el seguimiento guardado. Revisá el video en el equipo del laboratorio."
+                   if cached else "No se pudo preparar el seguimiento del video")
+        progress = "Cargando el seguimiento guardado…" if cached else "Preparando seguimiento del video"
+        status = {"ready": "Seguimiento de video listo", "error": failure,
+                  "cancelled": "Seguimiento cancelado"}.get(job.get("status"), progress)
     data = {"sessionId": state["session"]["session_id"], "sourceStatus": status}
     children = ["source_status"]
     components = [
@@ -479,6 +488,16 @@ def tracking_surface(state, tracked_sources, camera, capture):
              "options": [{"label": candidate["name"], "value": candidate["id"]} for candidate in tracked_sources]},
             *button("apply_source", "Usar este video", "selectTrackedSource", revision=False,
                     sessionId=path("sessionId"), sourceRevision=path("sourceRevision"), selectedJob=path("selectedJob")),
+        ])
+    if saved_videos and source.get("kind") != "camera":
+        data["savedVideo"] = [saved_videos[0]["id"]] if len(saved_videos) == 1 else []
+        children.extend(["saved_video", "open_saved_video"])
+        components.extend([
+            {"id": "saved_video", "component": "ChoicePicker", "label": "Videos de la biblioteca del equipo",
+             "variant": "mutuallyExclusive", "value": path("savedVideo"),
+             "options": [{"label": item["name"], "value": item["id"]} for item in saved_videos]},
+            *button("open_saved_video", "Abrir video guardado", "openSavedVideo", revision=False,
+                    sessionId=path("sessionId"), sourceRevision=path("sourceRevision"), media=path("savedVideo")),
         ])
     if camera is not None:
         camera_data, section = camera_controls(camera, source)
@@ -526,9 +545,9 @@ def tracking_surface(state, tracked_sources, camera, capture):
     return data, components
 
 
-def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), camera=None, capture=None):
+def surface(state, surface_id: ControlSurface = SURFACE, *, tracked_sources=(), saved_videos=(), camera=None, capture=None):
     if surface_id == "harmocap":
-        return tracking_surface(state, tracked_sources, camera, capture)
+        return tracking_surface(state, tracked_sources, saved_videos, camera, capture)
     controls = controls_state(state)
     body, audio = runtime_state(state)
     voices, voice_components = voice_controls(controls["voices"])
@@ -631,6 +650,8 @@ def domain_command(action: Action):
         return SelectTrackedSource(**target, source_revision=context.sourceRevision, job_id=context.selectedJob[0])
     if isinstance(context, SourceContext):
         target["source_revision"] = context.sourceRevision
+        if pair == ("openSavedVideo", "open_saved_video") and isinstance(context, SavedVideoContext):
+            return OpenSavedVideo(**target, media_id=context.media[0])
         if pair == ("startCapture", "start_capture") and isinstance(context, StartCaptureContext):
             return StartCapture(**target, previous_capture_id=context.previousCaptureId or None,
                                 max_seconds=int(context.duration[0]), record_camera=context.recordCamera)
@@ -819,11 +840,14 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
         def current():
             state = snapshot()
             choices = ()
+            saved = ()
             camera = None
             recording = None
             if surface_id == "harmocap" and runtime is not None:
                 source = state["source"]
                 choices = runtime.library.tracked_choices((source.get("job") or {}).get("id"))
+                if source.get("kind") != "camera":
+                    saved = runtime.library.saved_choices()
                 if host_camera is not None:
                     camera = host_camera.projection(source)
             if capture is not None and surface_id in {"weaver", "harmocap"}:
@@ -831,7 +855,7 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                 if exports is not None and surface_id == "harmocap":
                     recording["takes"] = capture.recent_takes()
                     recording["export"] = exports.projection(take["id"] for take in recording["takes"])
-            return surface(state, surface_id, tracked_sources=choices, camera=camera, capture=recording)
+            return surface(state, surface_id, tracked_sources=choices, saved_videos=saved, camera=camera, capture=recording)
 
         @endpoints.get(f"/{surface_id}")
         def read_surface():

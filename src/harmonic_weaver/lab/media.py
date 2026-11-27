@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import json
 from itertools import islice
 from pathlib import Path
+import re
 import threading
 from uuid import uuid4
 
@@ -30,6 +31,7 @@ class VideoJob:
     person_ids: list[str] = field(default_factory=list)
     default_person_id: str | None = None
     cache_hit: bool = False
+    cached_only: bool = False
     error: str | None = None
     duration_s: float = 0.
     frames: list[MotionFrame] = field(default_factory=list)
@@ -41,7 +43,7 @@ class VideoJob:
     def public(self):
         return {"id": self.id, "name": self.path.name, "path": str(self.path), "status": self.status,
                 "media_id": self.media_id, "cache_key": self.cache_key, "cache_location": self.cache_location,
-                "cache_hit": self.cache_hit, "error": self.error,
+                "cache_hit": self.cache_hit, "cached_only": self.cached_only, "error": self.error,
                 "generation": self.generation, "person_ids": self.person_ids,
                 "default_person_id": self.default_person_id,
                 "requested_device": self.requested_device, "effective_device": self.settings.device, "duration_s": self.duration_s,
@@ -69,17 +71,59 @@ class VideoLibrary:
         path = Path(path).expanduser().resolve()
         if not path.is_file() or path.suffix.lower() not in {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}:
             raise ValueError("choose an existing video file (mp4/mov/m4v/webm/mkv/avi)")
+        return self._start_job(path, settings, self._extract, force)
+
+    def open_cached(self, media_id):
+        with self._lock:
+            asset = self.assets.get(media_id)
+            if asset is None:
+                raise ValueError("Ese video no está en la biblioteca del equipo.")
+            filename = Path(asset.get("cache_location") or "").name
+            cache = re.fullmatch(r"([a-f0-9]{64})\.manifest\.json", filename)
+            if cache is None or not asset.get("generation"):
+                raise ValueError("El seguimiento guardado de ese video no está disponible.")
+            try:
+                path = self.asset_path(media_id)
+            except ValueError as exc:
+                raise ValueError("El archivo original ya no está disponible en el equipo.") from exc
+            settings = PerceptionSettings.model_validate(asset["perception"])
+            return self._start_job(path, settings, self._load_cached, media_id, cache[1], asset["generation"], cached_only=True)
+
+    def _start_job(self, path, settings, runner, *arguments, cached_only=False):
         with self._lock:
             if any(j.status in {"hashing", "probing", "building"} for j in self.jobs.values()):
                 raise ValueError("a video extraction is active; cancel it before starting another")
-            job = VideoJob(uuid4().hex, path, settings.model_copy(deep=True))
+            job = VideoJob(uuid4().hex, path, settings.model_copy(deep=True), cached_only=cached_only)
             job.requested_device = settings.device
             self.jobs[job.id] = job
             self._attempt(job)
-            job.thread = threading.Thread(target=self._extract, args=(job, force), daemon=True,
+            job.thread = threading.Thread(target=runner, args=(job, *arguments), daemon=True,
                                           name=f"lab-tracking-{job.id[:6]}")
             job.thread.start()
             return job.public()
+
+    def _load_cached(self, job, media_id, key, generation):
+        try:
+            if sha256_file(job.path, cancel=job.cancel_event) != media_id:
+                raise ValueError("El archivo original cambió desde que se preparó el seguimiento.")
+            with self._lock:
+                job.media_id = media_id
+                job.status = "building"
+            cached = self.cache.read(job.path, key)
+            if job.cancel_event.is_set():
+                raise CacheCancelled("cancelled")
+            if (cached is None or cached.manifest.get("generation") != generation
+                    or cached.manifest.get("media_sha256") != media_id):
+                raise ValueError("El seguimiento guardado falta, cambió o está incompleto.")
+            with self._lock:
+                job.cache_key = key
+                job.cache_hit = True
+                self._finish_job(job, cached)
+        except Exception as exc:
+            self._failed_job(job, exc)
+        finally:
+            with self._lock:
+                self._attempt(job)
 
     def _extract(self, job, force):
         try:
@@ -120,27 +164,14 @@ class VideoLibrary:
             else:
                 job.cache_hit = True
             with self._lock:
-                job.frames = cached.frames
-                job.times = [f.source_time_s for f in cached.frames]
-                job.duration_s = cached.manifest["duration_s"]
-                job.cache_location = str(cached.manifest_path)
-                job.quality = coverage(job.frames, end_s=job.duration_s)
-                job.generation = cached.manifest["generation"]
-                job.person_ids = sorted(job.quality["persons"])
-                scores = {pid: sum(q["observed_fraction"] for q in person["joints"].values())/17
-                          for pid, person in job.quality["persons"].items()}
-                job.default_person_id = max(job.person_ids, key=lambda pid: scores[pid]) if job.person_ids else None
-                job.status = "ready"
-                job.error = self.cache.last_problem
+                self._finish_job(job, cached)
                 self.assets[media_hash] = {"id": media_hash, "name": job.path.name, "path": str(job.path),
                                            "duration_s": job.duration_s, "person_ids": sorted(job.quality["persons"]), "perception": job.settings.model_dump(),
                                            "cache_location": job.cache_location, "generation": job.generation,
                                            "default_person_id": job.default_person_id}
                 atomic_json(self.index, self.assets)
         except Exception as exc:
-            with self._lock:
-                job.status = "cancelled" if job.cancel_event.is_set() or isinstance(exc, CacheCancelled) else "error"
-                job.error = str(exc)
+            self._failed_job(job, exc)
         finally:
             try:
                 with self._lock:
@@ -148,6 +179,25 @@ class VideoLibrary:
             finally:
                 if job.worker is not None:
                     job.worker.stop()
+
+    def _finish_job(self, job, cached):
+        job.frames = cached.frames
+        job.times = [frame.source_time_s for frame in cached.frames]
+        job.duration_s = cached.manifest["duration_s"]
+        job.cache_location = str(cached.manifest_path)
+        job.quality = coverage(job.frames, end_s=job.duration_s)
+        job.generation = cached.manifest["generation"]
+        job.person_ids = sorted(job.quality["persons"])
+        scores = {pid: sum(q["observed_fraction"] for q in person["joints"].values())/17
+                  for pid, person in job.quality["persons"].items()}
+        job.default_person_id = max(job.person_ids, key=lambda pid: scores[pid]) if job.person_ids else None
+        job.error = self.cache.last_problem
+        job.status = "ready"
+
+    def _failed_job(self, job, exc):
+        with self._lock:
+            job.status = "cancelled" if job.cancel_event.is_set() or isinstance(exc, CacheCancelled) else "error"
+            job.error = str(exc)
 
     def _attempt(self, job):
         # Local lightweight record, including rejected/failed candidates.
@@ -179,6 +229,16 @@ class VideoLibrary:
             first = [current] if current and current.status == "ready" and current.generation else []
             return [{"id": job.id, "name": " ".join(job.path.name.split())[:120] or "Video"}
                     for job in [*first, *islice(ready, 32 - len(first))]]
+
+    def saved_choices(self):
+        with self._lock:
+            ready = {job.media_id for job in self.jobs.values() if job.status == "ready"}
+            entries = ((ident, asset) for ident, asset in reversed(self.assets.items())
+                       if ident not in ready and re.fullmatch(r"[a-f0-9]{64}", ident)
+                       and isinstance(asset, dict) and isinstance(asset.get("path"), str)
+                       and asset.get("cache_location") and asset.get("generation"))
+            return [{"id": ident, "name": " ".join(Path(asset["path"]).name.split())[:120] or "Video"}
+                    for ident, asset in islice(entries, 16)]
 
     def tracked_job(self, job_id):
         with self._lock:

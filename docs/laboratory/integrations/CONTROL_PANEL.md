@@ -146,6 +146,11 @@ workstation. Start or reuse the shared body service through its configured
 profile. HarMoCAP lists up to 32 ready videos in the running Lab by name.
 Switching one uses the existing source and transport and opens paused. An
 active host camera hides the picker and prevents switching to video.
+The separate library picker offers up to sixteen indexed videos that
+are not already loaded. The native video owner verifies the original
+content hash and the saved tracking generation. A missing original or
+invalid cache fails visibly without starting a new extraction. A
+previously selected library video also restores paused after restart.
 An explicit HarMoCAP action can select a named camera, set its orientation,
 and start it on the selected workstation. It can also turn off the active
 camera. The host rejects stale source revisions and changes during recording.
@@ -329,6 +334,15 @@ native artifact route served the verified file. Requesting the same MP4
 reused its export ID. Local API tests also verified stale action rejection
 and refused to export an audio-only camera take as MP4. The reversible
 patch is under `a2ui-harmocap-takes`. No existing takes were used.
+
+The persisted video picker was qualified through the installed Legion
+transport using an isolated library. The station opened an indexed video
+from a fresh process, and Weaver saw the same paused source. The native
+state confirmed a cache hit, with the fixture configured to refuse worker
+startup. Local tests also reopened the last selected library video after
+restart and rejected an original that changed contents. Roll back with
+the patch under `a2ui-harmocap-library`. New video ingestion still uses the
+native Lab.
 
 The Shaper table followed in Holodeck release `2de3b1a412a0`, with Home
 panel `f5fc2795` and Legion agent `0c563744`. A temporary device-free
