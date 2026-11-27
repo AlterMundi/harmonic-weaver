@@ -9,20 +9,25 @@ const projectionReads=new Map();
 const projectionStreams=new Set();
 const previewReads=new Set();
 const takeDownloads=new Set();
+const presetImports=new Set();
+const presetFileLimit=256*1024;
 const previewRangeLimit=4*1024*1024;
 const previewFileLimit=512*1024*1024;
 const projectionSurfaces=new Set(['weaver','shaper','rostro','harmocap','spatializer','guitar','router']);
 function config(){const x=JSON.parse(fs.readFileSync(path.join(state,'control.json'),'utf8'));if(!Array.isArray(x.hosts)||x.hosts.length>8)throw Error('Invalid receiving configuration');return x;}
 function host(id){return config().hosts.find(x=>x.id===id);}
-function connectReceiver(h,request){
+function connectReceiver(h,request,attachment){
  const args=['-T','-i',path.join(state,h.key),'-o','BatchMode=yes','-o','ConnectTimeout=5','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+path.join(state,h.knownHosts),h.user+'@'+h.address,'lab-control-v1'];
  const child=spawn('/usr/bin/ssh',args,{stdio:['pipe','pipe','ignore']});
  child.stdin.on('error',()=>{}); // A receiver may exit before consuming the request.
- child.stdin.end(JSON.stringify(request));
+ if(attachment){
+  child.stdin.write('weaver-preset-file-v1\n'+JSON.stringify(request)+'\n');
+  child.stdin.end(attachment);
+ }else child.stdin.end(JSON.stringify(request));
  return child;
 }
-function invoke(h,request){return new Promise((resolve,reject)=>{
- const child=connectReceiver(h,request);let out='';
+function invoke(h,request,attachment){return new Promise((resolve,reject)=>{
+ const child=connectReceiver(h,request,attachment);let out='';
  const timer=setTimeout(()=>{child.kill('SIGTERM');reject(Error('No se pudo confirmar la respuesta del equipo. No se repitió la acción.'));},16000);
  child.stdout.on('data',b=>{out+=b;if(out.length>131072){child.kill();reject(Error('Respuesta inválida del equipo'));}});
  child.on('error',e=>{clearTimeout(timer);reject(e)});
@@ -151,9 +156,60 @@ async function sendTakeDownload(res,u,session,exportId,generation,format){
 async function sendPresetDownload(res,u,preset,version){
  return sendDownload(res,u,{
   surface:'weaver', request:{op:'preset-download',preset,version}, mime:'application/json',
-  filename:`Weaver-${preset}.json`, limit:256*1024, timeout:16000,
+  filename:`Weaver-${preset}.json`, limit:presetFileLimit, timeout:16000,
   unavailable:'Cambió el preset guardado. Volvé a elegirlo antes de descargarlo.',
  });
+}
+
+async function sendPresetImport(req,res,u){
+ if(req.headers['x-lab-csrf']!==csrf)return json(res,403,{message:'Volvé a abrir la mesa para importar el preset.'});
+ const h=host(u.searchParams.get('host'));
+ if(!h||!Array.isArray(h.projectionSurfaces)||!h.projectionSurfaces.includes('weaver'))
+  return json(res,404,{message:'Weaver no está disponible en este equipo.'});
+ const sessions=u.searchParams.getAll('session_id');
+ if(sessions.length!==1||!/^[a-f0-9]{32}$/.test(sessions[0]))
+  return json(res,422,{message:'La sesión de Weaver no es válida.'});
+ if(req.headers['content-type']!=='application/json')
+  return json(res,415,{message:'Elegí un archivo JSON de Weaver.'});
+ const declared=req.headers['content-length'];
+ if(declared!==undefined&&(!/^\d+$/.test(declared)||Number(declared)>presetFileLimit))
+  return json(res,413,{message:'El archivo supera los 256 KiB.'});
+ if(presetImports.has(h.id)||presetImports.size>=2)
+  return json(res,503,{message:'Ya hay una importación en curso.'});
+ presetImports.add(h.id);
+ const timer=setTimeout(()=>req.destroy(),16000);
+ try{
+  const chunks=[];
+  let length=0;
+  // Keep the request socket open long enough to return a useful 413 on an oversized body.
+  for await(const chunk of req.iterator({destroyOnReturn:false})){
+   length+=chunk.length;
+   if(length>presetFileLimit){
+    res.setHeader('Connection','close');
+    req.resume();
+    return json(res,413,{message:'El archivo supera los 256 KiB.'});
+   }
+   chunks.push(chunk);
+  }
+  clearTimeout(timer);
+  if(!length)return json(res,422,{message:'Elegí un archivo JSON de Weaver.'});
+  if(res.destroyed)return;
+  const answer=await invoke(h,{op:'preset-import',session:sessions[0]},Buffer.concat(chunks,length));
+  if(res.destroyed)return;
+  const details=answer.payload??{};
+  if(answer.status===201&&typeof details.name==='string'&&details.name.length<=100)
+   return json(res,201,{name:details.name});
+  if(answer.status===409)return json(res,409,{message:'Cambió la sesión. Volvé a elegir el archivo.'});
+  if(answer.status===413)return json(res,413,{message:'El archivo supera los 256 KiB.'});
+  if(answer.status===422)return json(res,422,{message:typeof details.detail==='string'
+   ?details.detail.slice(0,240):'El archivo no contiene un preset válido de Weaver.'});
+  throw Error('Unconfirmed import');
+ }catch{
+  if(!res.destroyed)json(res,503,{message:'No se pudo confirmar si se guardó. Revisá la lista antes de volver a intentar.'});
+ }finally{
+  clearTimeout(timer);
+  presetImports.delete(h.id);
+ }
 }
 
 async function sendDownload(res,u,{surface,request,mime,filename,limit,timeout,unavailable}){
@@ -471,6 +527,7 @@ const server=http.createServer(async(req,res)=>{
   if(take&&req.method==='GET')return await sendTakeDownload(res,u,...take.slice(1));
   const preset=/^\/api\/a2ui\/weaver\/preset-file\/([a-z0-9][a-z0-9_-]{0,79})\/([a-f0-9]{64})$/.exec(route);
   if(preset&&req.method==='GET')return await sendPresetDownload(res,u,...preset.slice(1));
+  if(route==='/api/a2ui/weaver/preset-file'&&req.method==='POST')return await sendPresetImport(req,res,u);
   const [,surface,kind]=/^\/api\/a2ui\/([a-z]+)(\/(?:actions|events))?$/.exec(route)||[];
   if(surface===operatorSurface&&(kind==='/actions'?req.method==='POST':req.method==='GET')){
    const h=host(u.searchParams.get('host'));

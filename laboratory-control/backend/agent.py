@@ -20,7 +20,7 @@ PROJECTION_SURFACES = frozenset({'weaver', 'shaper', 'rostro', 'harmocap', 'spat
 PROJECTION_LIMIT = 120 * 1024
 PREVIEW_RANGE_LIMIT = 4 * 1024**2
 TAKE_DOWNLOAD_LIMIT = 512 * 1024**2
-PRESET_DOWNLOAD_LIMIT = 256 * 1024
+PRESET_FILE_LIMIT = 256 * 1024
 
 
 def router_session(value):
@@ -158,7 +158,29 @@ def stream_preset_download(request):
     ):
         raise ValueError('Descarga de preset inválida')
     stream_artifact(f"/api/a2ui/weaver/preset-file/{request['preset']}/{request['version']}",
-                    PRESET_DOWNLOAD_LIMIT, (404, 409))
+                    PRESET_FILE_LIMIT, (404, 409))
+
+
+def import_preset_file(request, payload):
+    if set(request) != {'op', 'session'} or not isinstance(request['session'], str) or not re.fullmatch(
+        r'[a-f0-9]{32}', request['session']
+    ):
+        raise ValueError('Sesión de preset inválida')
+    if not 0 < len(payload) <= PRESET_FILE_LIMIT:
+        return {'status': 413}
+    connection = HTTPConnection('127.0.0.1', SERVICES['body'][0], timeout=10)
+    try:
+        path = '/api/a2ui/weaver/preset-file?session_id=' + request['session']
+        connection.request('POST', path, body=payload, headers={'Content-Type':'application/json'})
+        response = connection.getresponse()
+        if response.status not in (201, 409, 413, 422):
+            raise ValueError('No se pudo confirmar la importación')
+        body = response.read(4097)
+        if len(body) > 4096:
+            raise ValueError('Respuesta de importación inválida')
+        return {'status': response.status, 'payload': json.loads(body)}
+    finally:
+        connection.close()
 
 
 def stream_artifact(path, limit, missing):
@@ -373,7 +395,19 @@ if __name__=='__main__':
         worker(ident,names,args.projection)
     else:
         try:
-            raw=sys.stdin.buffer.read(16385)
+            raw=sys.stdin.buffer.readline(16385)
+            if raw == b'weaver-preset-file-v1\n':
+                header = sys.stdin.buffer.readline(1025)
+                if len(header)>1024 or not header.endswith(b'\n'):
+                    raise ValueError('Archivo de preset ausente')
+                request = json.loads(header)
+                if not isinstance(request, dict) or request.get('op')!='preset-import':
+                    raise ValueError('Operación de archivo inválida')
+                payload = sys.stdin.buffer.read(PRESET_FILE_LIMIT + 1)
+                result = import_preset_file(request, payload)
+                print(json.dumps({'ok': True, 'data': result}, ensure_ascii=False))
+                raise SystemExit(0)
+            raw+=sys.stdin.buffer.read(16385-len(raw))
             if len(raw)>16384:raise ValueError('Solicitud demasiado grande')
             request=json.loads(raw)
             if isinstance(request,dict) and request.get('op')=='projection-events':
