@@ -5,10 +5,11 @@ uses the existing Home service route and shared sign-in. It provides real
 per-receiver status, individual start, start-all and ordinary interface links
 only while the corresponding HTTP readiness check succeeds. There are no native
 URI links in this web flow. The ordinary panel opens in status-only mode.
-Opening a Holodeck workstation passes its existing `?service=body` or
-`?service=audio` selection to the panel. That view offers just that instrument
-and makes at most one automatic start request when the selected receiver is
-online, the instrument is enabled and stopped, and no other start is running.
+Opening a Holodeck workstation passes its instrument and, where selected,
+its projection to the panel. That view offers just the instrument and makes
+at most one automatic start request when the receiver is online, the
+projection and instrument are both enabled, the service is stopped, and no
+other start is running.
 It adopts an existing readiness or start observation. Multiple receivers
 require an explicit selection. A start failure is shown in the workstation
 panel with an explicit retry; refreshes never retry the command. This flow
@@ -177,6 +178,15 @@ public navigation alias retain their existing identities and audiences.
 The active operator profile enables only the Guitar projection on Legion.
 The package keeps the workshop path and instrument deep link, explicit
 request acknowledgment, and the existing voice-input setting.
+
+Home deployment `harmonic-lab-weaver-readiness-91c1d26c` and Legion agent
+`8e997d92` require a valid A2UI 1.0 snapshot for both the Guitar and Weaver
+handoffs. A legacy ready Weaver page still has its usual interface link.
+Opening an unselected station makes no automatic request. A failed start
+shows a manual retry, and refreshing does not repeat it. The Sin audio
+setting is offered only when the receiver's launcher reports support.
+The installed Legion launcher still uses its saved JACK configuration.
+The rollout retains the prior Home package `c8bea0b6` and the prior agent.
 
 The installed Home process read Legion through its restricted SSH route.
 At 02:31 UTC it reported Guitar ready and both audio and body stopped.
