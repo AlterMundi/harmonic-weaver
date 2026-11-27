@@ -102,6 +102,12 @@ The web reader received the updated buffer and confirmed 48 kHz effective.
 The Lab suite passed 21 tests. No physical output was switched. The previous
 body source is retained under `body-shaper-output.rollback.previous`.
 
+Holodeck `b5dcf2d5853f` uses a front-facing Three.js table at desktop and
+narrow widths and supports keyboard edits inside it. Later checks found
+Legion unreachable both through the protected agent and its established SSH
+route. The worktable showed the failed connection. No later live instrument
+test or physical audio write was performed.
+
 The performance controls were exercised in the Holodeck renderer and
 native web projection against a disposable Weaver Lab. The intensity
 macro changed the shared master setting, and a change to transient mix
