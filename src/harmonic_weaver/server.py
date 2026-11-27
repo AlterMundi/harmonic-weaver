@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .engine import EventRecord, WeaverEngine, WeaverError
 from .scene_params import SceneParamsStore, install_knob_transport
+from .stage_projection import create_stage_router
 
 
 STAGE_CONTRACT_ID = "cc2f83205e0dccf6d0b5d488883d73ad"
@@ -320,6 +321,7 @@ def create_app(
     app.state.engine = selected_engine
     app.state.stage_server = stage_server
     app.state.scene_params = params
+    app.include_router(create_stage_router(stage_server))
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.get("/", include_in_schema=False)

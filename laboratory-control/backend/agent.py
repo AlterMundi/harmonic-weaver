@@ -14,13 +14,14 @@ from http.client import HTTPConnection
 HOME=Path.home()
 STATE=HOME/'.local/state/harmonic-lab/web-control'
 LAUNCHER=HOME/'Projects/harmonic-weaver/scripts/open-harmonic-lab.py'
-SERVICES={'guitar':(18879,'Guitarra'),'audio':(5050,'Spatializer'),'body':(8765,'Weaver · HarMoCAP · Shaper')}
-PROJECTION_SURFACES = frozenset({'weaver', 'shaper', 'rostro', 'spatializer', 'guitar'})
+SERVICES={'guitar':(18879,'Guitarra'),'audio':(5050,'Spatializer'),'body':(8765,'Weaver · HarMoCAP · Shaper'),'router':(8767,'Ruteos de Weaver')}
+PROJECTION_SURFACES = frozenset({'weaver', 'shaper', 'rostro', 'spatializer', 'guitar', 'router'})
 PROJECTION_LIMIT = 120 * 1024
 
 
 def projection_connection(surface, timeout):
-    port = {'spatializer': 5051, 'guitar': SERVICES['guitar'][0]}.get(surface, SERVICES['body'][0])
+    port = {'spatializer': 5051, 'guitar': SERVICES['guitar'][0],
+            'router': SERVICES['router'][0]}.get(surface, SERVICES['body'][0])
     return HTTPConnection('127.0.0.1', port, timeout=timeout)
 
 
@@ -111,12 +112,14 @@ def snapshot(module=None):
     for name,(port,label) in SERVICES.items():
         installed=(panel/'run-panel.sh').is_file() if name=='guitar' else (HOME/'Projects/harmonic-weaver/scripts/start-laboratory.sh').is_file()
         if name=='audio':installed=installed and (HOME/'Projects/beacon-spatial/start-beacon.sh').is_file()
-        ready=module.ready() if name=='guitar' else module.component_ready(port,'Spatializer' if name=='audio' else 'Weaver')
-        row=dict(id=name,label=label,enabled=enabled[name],installed=installed,status='ready' if ready else 'stopped' if installed else 'unavailable',url=f'http://localhost:{port}/' if ready else None)
+        if name=='router':installed=(HOME/'Projects/harmonic-weaver/scripts/router-session.py').is_file()
+        title={'audio':'Spatializer','body':'Weaver','router':'Harmonic Weaver'}.get(name)
+        ready=module.ready() if name=='guitar' else module.component_ready(port,title)
+        row=dict(id=name,label=label,enabled=enabled.get(name,False),installed=installed,status='ready' if ready else 'stopped' if installed else 'unavailable',url=f'http://localhost:{port}/' if ready else None)
         if name=='audio':
             row['projectionReady']=ready and getattr(module,'spatializer_projection_ready',lambda:False)()
-        if name in ('guitar','body'):
-            row['projectionReady']=ready and projection_ready('guitar' if name=='guitar' else 'weaver')
+        if name in ('guitar','body','router'):
+            row['projectionReady']=ready and projection_ready('weaver' if name=='body' else name)
         if name=='body':
             row['shaperProjectionReady']=ready and projection_ready('shaper')
         rows.append(row)
@@ -139,7 +142,7 @@ def worker(ident,names,projection=None):
         atomic(STATE/'job.json',job)
         for name in names:
             try:
-                if not enabled[name]:result={'status':'not-selected'}
+                if not enabled.get(name,False):result={'status':'not-selected'}
                 else:
                     result={'status':m.ensure_panel(panel) if name=='guitar' else m.ensure_component(name)}
                     if projection=='spatializer':

@@ -7,6 +7,7 @@ fastapi = pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
 from harmonic_weaver.server import PROTOCOL_VERSION, STAGE_CONTRACT_ID, create_app
+from harmonic_weaver.stage_projection import control_id
 
 from engine_fixtures import ready_engine, route, scene
 
@@ -18,6 +19,28 @@ def client_message(message_type: str, request_id: str, payload: dict) -> dict:
         "request_id": request_id,
         "payload": payload,
     }
+
+def test_router_projection_changes_the_authoritative_stage_and_rejects_stale_write():
+    engine, *_ = ready_engine()
+    engine.upsert_scene(scene(routes=[route("test-route", voice=0)]), engine.stage_revision)
+    engine.switch_scene("main", 1, engine.stage_revision)
+    with TestClient(create_app(engine), base_url="http://127.0.0.1") as client:
+        assert client.get("/api/a2ui/router", headers={"origin": "https://other.invalid"}).status_code == 403
+        with client.websocket_connect("ws://127.0.0.1/api/a2ui/router/live") as live:
+            first = live.receive_json()[0]["createSurface"]
+            data = first["dataModel"]
+            envelope = {"version": "1.0", "action": {
+                "surfaceId": "router", "name": "setRouteEnabled",
+                "sourceComponentId": control_id("route", "test-route"),
+                "timestamp": "2026-11-27T03:00:00Z",
+                "context": {"sessionId": data["sessionId"], "revision": data["revision"],
+                            "sceneId": "main", "routeId": "test-route", "routeVersion": 1, "enabled": False},
+            }}
+            assert client.post("/api/a2ui/router/actions", json=envelope).status_code == 200
+            assert not engine.snapshot(("routes",))["routes"][0]["enabled"]
+            change = live.receive_json()
+            assert change[0]["updateDataModel"]["value"]["revision"] == data["revision"] + 1
+            assert client.post("/api/a2ui/router/actions", json=envelope).status_code == 409
 
 
 def test_websocket_handshake_snapshot_and_route_create_event_round_trip() -> None:
