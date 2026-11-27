@@ -1,5 +1,7 @@
 """Latest-frame Shaper client; network work never runs in the analysis tick."""
 from dataclasses import asdict
+from hashlib import sha256
+import re
 import threading
 import time
 from uuid import uuid4
@@ -7,6 +9,7 @@ from uuid import uuid4
 import httpx
 
 from .contracts import VoiceFrame
+from .store import RevisionConflict
 
 
 class ShaperOutput:
@@ -23,6 +26,7 @@ class ShaperOutput:
         self._target_version = 0
         self._submitted_at = time.monotonic()
         self._applied_revision = -1
+        self._applied_frame_sequence = None
         self._acknowledged_revision = -1
         self._control_to_audio_ms = None
         self._frame = None
@@ -90,6 +94,7 @@ class ShaperOutput:
                                 applied = pending.get(frame.control_sequence) if frame.control_owner == self.owner else None
                                 if applied is not None and frame.running:
                                     self._applied_revision = applied[0]
+                                    self._applied_frame_sequence = frame.control_sequence
                                     if applied[1] != measured_version and frame.control_sampled_monotonic_s is not None:
                                         measured_version = applied[1]
                                         self._control_to_audio_ms = max(0., (frame.control_sampled_monotonic_s-applied[2])*1000)
@@ -117,6 +122,8 @@ class ShaperOutput:
             age = now-self._frame.generated_monotonic_s if self._frame else None
             return {"shaper": {"url": self.url, "audio_disabled":self.audio_disabled,
                     "applied_revision":self._applied_revision,
+                    "applied_to_current_frame":self._frame is not None and self._applied_frame_sequence is not None
+                        and self._frame.control_owner == self.owner and self._frame.control_sequence == self._applied_frame_sequence,
                     "error":self._control_error or self._error,
                     "control_roundtrip_ms":self._roundtrip_ms,
                     "acknowledged_revision":self._acknowledged_revision,
@@ -130,3 +137,91 @@ class ShaperOutput:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=3)
+
+
+def output_choices(settings):
+    options = {"default": (None, "Predeterminada del sistema")}
+    for row in settings["devices"][:32]:
+        index, name, host = row["id"], row["name"], row["hostapi"]
+        identity = sha256(f"{name}\x00{host}".encode()).hexdigest()[:16]
+        options[f"device-{index}-{identity}"] = (index, " ".join(f"{name} · {host}".split())[:100])
+    selected = next((key for key, (device, _) in options.items() if device == settings["device"]), None)
+    if selected is None:
+        options["current"] = (settings["device"], "Salida actual")
+    return options, selected or "current"
+
+
+class ShaperOutputControl:
+    """Bridge a workstation's existing Shaper output settings into its projections."""
+
+    def __init__(self, runtime, capture):
+        self.runtime = runtime
+        self.capture = capture
+        self._lock = threading.Lock()
+        self._cached = None
+        self._engine = None
+        self._refresh = 0.
+
+    @staticmethod
+    def engine(state):
+        audio = state.get("shaper") or {}
+        health = (state.get("voice_frame") or {}).get("audio_health") or {}
+        ident = health.get("engine_id", "")
+        if audio.get("telemetry_valid") and not audio.get("audio_disabled") and isinstance(ident, str):
+            return ident if re.fullmatch(r"[a-f0-9]{32}", ident) else None
+        return None
+
+    def projection(self, state):
+        if (state.get("shaper") or {}).get("audio_disabled"):
+            return {"status":"El audio está desactivado en esta sesión."}
+        engine = self.engine(state)
+        if not engine:
+            return {"status":"Esperando que Shaper confirme la salida."}
+        with self._lock:
+            now = time.monotonic()
+            if engine != self._engine or now >= self._refresh:
+                self._engine, self._refresh = engine, now + 2
+                try:
+                    self._cached = self.runtime.audio.output_settings()
+                except (httpx.HTTPError, ValueError):
+                    self._cached = None
+            settings = self._cached
+        if settings is None:
+            return {"status":"No se pudieron consultar las salidas de Shaper."}
+        choices, selected = output_choices(settings)
+        ready = not (state.get("runtime") or {}).get("playing") and not (self.capture and self.capture.recording_active())
+        return {
+            "status": f"Salida actual · {choices[selected][1]} · {settings['sample_rate']} Hz · {settings['block_size']} muestras",
+            "editable": ready,
+            "engine": engine, "revision":settings["revision"], "source_revision":state["source"]["revision"],
+            "device":selected, "rate":settings["requested_sample_rate"], "block_size":settings["block_size"],
+            "options":[{"value":token,"label":label} for token, (_,label) in choices.items()],
+        }
+
+    def apply(self, command):
+        from contextlib import nullcontext
+        runtime = self.runtime
+        with self.capture.lock if self.capture is not None else nullcontext(), runtime._source_lock, runtime._lock:
+            runtime._expect_source(command.source_revision)
+            if runtime.transport.playing or self.capture and self.capture.recording_active():
+                raise ValueError("Pausá la fuente y detené la grabación antes de cambiar la salida.")
+            if command.engine != self.engine(runtime.audio.snapshot()):
+                raise RevisionConflict("Cambió el motor de audio.")
+            try:
+                settings = runtime.audio.output_settings()
+                options, _ = output_choices(settings)
+                if settings["revision"] != command.output_revision or command.device not in options:
+                    raise RevisionConflict("Cambió la salida de audio.")
+                return runtime.audio.output_settings({
+                    "expected_revision": command.output_revision, "device":options[command.device][0],
+                    "sample_rate":command.rate,"block_size":command.block_size,
+                })
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 409:
+                    raise RevisionConflict("Shaper cambió o todavía tiene voces o grabaciones activas.") from exc
+                raise ValueError("Shaper no pudo aplicar la salida.") from exc
+            except httpx.HTTPError as exc:
+                raise ValueError("No se pudo confirmar el cambio de salida.") from exc
+            finally:
+                with self._lock:
+                    self._refresh = 0.

@@ -42,6 +42,16 @@ class SetOutputGain(RevisionTarget):
     gain: Number = Field(ge=0, le=4)
 
 
+class SetShaperOutput(SessionTarget):
+    action: Literal["setShaperOutput"] = "setShaperOutput"
+    source_revision: int = Field(ge=0)
+    engine: str = Field(pattern=r"^[a-f0-9]{32}$")
+    output_revision: int = Field(ge=0)
+    device: str = Field(pattern=r"^(?:default|current|device-[0-9]+-[a-f0-9]{16})$", max_length=64)
+    rate: int = Field(ge=8000, le=192000)
+    block_size: Literal[128, 256, 512, 1024, 2048]
+
+
 class SetPerformanceControl(RevisionTarget):
     action: Literal["setPerformanceControl"] = "setPerformanceControl"
     control: Literal["expression", "transient_mix"]
@@ -219,7 +229,7 @@ class MarkPerformance(SessionTarget):
     action: Literal["markPerformance"] = "markPerformance"
     target: MarkObservation
 
-Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetPerformanceControl | ApplyMacro | History |
+Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetShaperOutput | SetPerformanceControl | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
                     StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport | CopyTakeExport | VerifyTakeCopy |
@@ -272,9 +282,13 @@ def controls_state(state):
 
 
 def apply_control(store: SessionStore, command: Command, runtime=None, *, host_camera=None, capture=None,
-                  exports=None, perception=None, recording_storage=None):
+                  exports=None, perception=None, recording_storage=None, shaper_output=None):
     if command.session_id != store.state.session_id:
         raise RevisionConflict("La sesión de laboratorio cambió.")
+    if isinstance(command, SetShaperOutput):
+        if shaper_output is None:
+            raise ValueError("No hay un motor de audio disponible.")
+        return shaper_output.apply(command)
     if isinstance(command, MarkPerformance):
         if runtime is None:
             raise ValueError("No hay seguimiento para marcar.")

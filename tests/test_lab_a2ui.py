@@ -47,6 +47,67 @@ def test_shaper_mixer_shares_weaver_state_and_limits_its_actions(tmp_path):
             assert client.get("/api/lab/controls").json()["output_gain"] == .7
 
 
+def test_shaper_output_uses_the_owned_engine_and_refuses_stale_settings(tmp_path):
+    from types import SimpleNamespace
+    from harmonic_weaver.lab.runtime import LaboratoryRuntime
+    from harmonic_weaver.lab.store import SessionStore
+
+    engine = "a"*32
+    settings = {"revision": 0, "device": None, "requested_sample_rate": 48000, "sample_rate": 48000,
+                "block_size": 1024, "devices":[{"id":2,"name":"Estéreo","hostapi":"JACK"}]}
+    writes = []
+    def configure(body=None):
+        if body is not None:
+            writes.append(body)
+            settings.update(revision=1, device=body["device"],
+                            requested_sample_rate=body["sample_rate"], block_size=body["block_size"])
+        return settings.copy()
+
+    def read_audio():
+        return {"shaper":{"applied_revision":0,"applied_to_current_frame":True,"telemetry_valid":True},
+                "voice_frame":{"audio_health":{"engine_id":engine}}}
+
+    store = SessionStore(tmp_path)
+    audio = SimpleNamespace(snapshot=read_audio, output_settings=configure, close=lambda:None)
+    runtime = LaboratoryRuntime(store, audio=audio, camera=SimpleNamespace(close=lambda:None))
+    runtime.start = lambda:None
+    app = create_app(tmp_path, store=store, runtime=runtime)
+    route = "/api/a2ui/shaper"
+    try:
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            def surface():
+                return client.get(route).json()[0]["createSurface"]
+
+            before = surface()
+            assert "Mezcla confirmada" in str(before)
+            menu = next(node for node in before["components"] if node["id"]=="shaper_device")
+            device = menu["options"][1]["value"]
+            context = {"sessionId":store.state.session_id,"sourceRevision":0,"engine":engine,"outputRevision":0,
+                       "device":[device],"rate":"96000","blockSize":["256"]}
+            def send(**changes):
+                return client.post(route+"/actions",json={"version":"1.0","action":{
+                    "name":"setShaperOutput","surfaceId":"shaper","sourceComponentId":"apply_shaper_device",
+                    "timestamp":"2026-11-27T00:00:00Z","context":{**context,**changes}}})
+
+            runtime.transport.play(True)
+            assert all(node["id"]!="apply_shaper_device" for node in surface()["components"])
+            assert send().status_code==422
+            runtime.transport.play(False)
+            assert send(engine="b"*32).status_code==409
+            assert send(device=["device-2-"+"0"*16]).status_code==409
+            assert not writes
+            assert send().status_code==200
+            assert writes==[{"expected_revision":0,"device":2,"sample_rate":96000,"block_size":256}]
+            current=surface()
+            assert current["dataModel"]["outputRevision"]==1
+            assert "48000 Hz" in str(current) and "256 muestras" in str(current)
+            assert send().status_code==409
+            assert len(writes)==1
+            assert client.get("/api/state").json()["session"]["desired_revision"]==0
+    finally:
+        store.close()
+
+
 def test_a2ui_uses_the_ordinary_weaver_preset_and_history(tmp_path):
     with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
         first = client.get("/api/a2ui/weaver").json()[0]

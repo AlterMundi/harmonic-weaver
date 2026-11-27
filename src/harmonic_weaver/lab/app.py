@@ -329,6 +329,8 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
     capture = CaptureSession(data_dir, session, runtime, client_factory=capture_client_factory) if runtime is not None else None
     exports = CaptureExports(capture) if capture is not None else None
     recording = RecordingStorage(data_dir,exports)
+    from .audio import ShaperOutputControl
+    shaper_output = ShaperOutputControl(runtime, capture) if runtime is not None else None
     research = ResearchService(data_dir)
     coincidence = CoincidenceService(data_dir)
     relational = RelationalService(data_dir)
@@ -456,7 +458,7 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
 
     app.include_router(a2ui_router(session, snapshot, spatializer, _local_request, runtime, spatializer_write,
                                   host_camera=host_camera, capture=capture, exports=exports, perception=perception,
-                                  recording_storage=recording))
+                                  recording_storage=recording, shaper_output=shaper_output))
 
     def current_controls():
         state = snapshot()
@@ -486,7 +488,7 @@ def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=Non
     def change_controls(body: ControlCommand):
         try:
             apply_control(session, body, runtime, host_camera=host_camera, capture=capture, exports=exports,
-                          perception=perception, recording_storage=recording)
+                          perception=perception, recording_storage=recording, shaper_output=shaper_output)
         except RevisionConflict as exc:
             return JSONResponse({"error": "revision_conflict", "detail": str(exc),
                                  "state": current_controls()}, status_code=409)

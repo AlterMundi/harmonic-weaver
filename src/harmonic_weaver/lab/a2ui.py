@@ -10,7 +10,7 @@ from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIAL
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Identifier, Number, Preset
 from .media import INBOX_FILE_LIMIT
 from .controls import (
-    CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
+    CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain, SetShaperOutput,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StartIndexedCamera, StopHostCamera,
     SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
     CopyTakeExport, VerifyTakeCopy,
@@ -22,7 +22,7 @@ from .store import RevisionConflict, SessionStore
 SURFACE = "weaver"
 PRESET_FILE_LIMIT = 256 * 1024
 ControlSurface = Literal["weaver", "shaper", "harmocap"]
-SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch"}
+SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch", "setShaperOutput"}
 TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "startIndexedCamera", "stopHostCamera",
                     "startCapture", "stopCapture",
                     "prepareTakePreview", "cancelTakeExport", "copyTakeExport", "verifyTakeCopy",
@@ -79,6 +79,16 @@ class MacroContext(Contract):
 class MarkPerformanceContext(Contract):
     sessionId: str = Field(min_length=1, max_length=128)
     target: MarkObservation
+
+
+class ShaperOutputContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    sourceRevision: int = Field(ge=0)
+    engine: str = Field(pattern=r"^[a-f0-9]{32}$")
+    outputRevision: int = Field(ge=0)
+    device: list[str] = Field(min_length=1, max_length=1)
+    rate: int | str = Field(union_mode="left_to_right")
+    blockSize: list[Literal["128", "256", "512", "1024", "2048"]] = Field(min_length=1, max_length=1)
 
 
 class VideoSessionContext(Contract):
@@ -192,11 +202,11 @@ class Action(Contract):
                   "startHostCamera", "startIndexedCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
                   "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
                   "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
-                  "setPerformanceControl", "applyMacro", "markPerformance"]
+                  "setPerformanceControl", "applyMacro", "markPerformance", "setShaperOutput"]
     surfaceId: ControlSurface
     sourceComponentId: str = Field(max_length=96)
     timestamp: AwareDatetime = Field(strict=False)
-    context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext | MacroContext | MarkPerformanceContext |
+    context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext | MacroContext | MarkPerformanceContext | ShaperOutputContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
               StartCaptureContext | StopCaptureContext | PrepareTakeContext | CopyExportContext | VerifyCopyContext | CancelExportContext |
@@ -907,10 +917,60 @@ def update_messages(data, components, surface_id):
     ]
 
 
+def shaper_output_controls(output, state):
+    audio = state.get("shaper") or {}
+    if audio.get("audio_disabled"):
+        mix = "Audio desactivado"
+    elif not audio.get("telemetry_valid"):
+        mix = "Confirmación de mezcla no disponible"
+    elif audio.get("applied_to_current_frame") and audio.get("applied_revision") == state["session"]["desired_revision"]:
+        mix = "Mezcla confirmada por Shaper"
+    else:
+        mix = "Esperando que Shaper confirme la mezcla"
+    children = ["shaper_mix_confirmation", "shaper_device_status"]
+    components = [{"id": "shaper_device_controls", "component": "Column", "children": children},
+                  {"id": "shaper_mix_confirmation", "component": "Text", "text": mix},
+                  {"id": "shaper_device_status", "component": "Text", "text": output["status"]}]
+    if "engine" not in output:
+        return {}, components
+    if not output["editable"]:
+        children.append("shaper_device_unavailable")
+        components.append({"id": "shaper_device_unavailable", "component": "Text",
+                           "text": "Pausá la fuente y detené la grabación para cambiar la salida."})
+        return {}, components
+    data = {"outputEngine":output["engine"], "outputRevision":output["revision"],
+            "outputSourceRevision":output["source_revision"], "outputDevice":[output["device"]],
+            "outputRate":str(output["rate"]), "outputBlockSize":[str(output["block_size"])]}
+    children.extend(["shaper_device", "shaper_rate", "shaper_block_size", "apply_shaper_device"])
+    components.extend([
+        {"id": "shaper_device", "component": "ChoicePicker", "label": "Salida de Shaper",
+         "variant": "mutuallyExclusive", "value": path("outputDevice"), "options": output["options"]},
+        {"id": "shaper_rate", "component": "TextField", "label": "Frecuencia solicitada (Hz)",
+         "variant": "number", "value": path("outputRate")},
+        {"id": "shaper_block_size", "component": "ChoicePicker", "label": "Tamaño del búfer",
+         "variant": "mutuallyExclusive", "value": path("outputBlockSize"),
+         "options": [{"value":str(size),"label":f"{size} muestras"} for size in (128,256,512,1024,2048)]},
+        *button("apply_shaper_device", "Aplicar salida y búfer de esta sesión", "setShaperOutput", revision=False,
+                sessionId=path("sessionId"), sourceRevision=path("outputSourceRevision"),
+                engine=path("outputEngine"), outputRevision=path("outputRevision"), device=path("outputDevice"),
+                rate=path("outputRate"), blockSize=path("outputBlockSize")),
+    ])
+    return data, components
+
+
 def domain_command(action: Action):
     context = action.context
     target = {"session_id": context.sessionId}
     pair = action.name, action.sourceComponentId
+    if pair == ("setShaperOutput", "apply_shaper_device") and isinstance(context, ShaperOutputContext):
+        rate = context.rate
+        if isinstance(rate, str):
+            if not rate.isascii() or not rate.isdecimal() or len(rate)>6:
+                raise ValueError("Escribí una frecuencia entera en Hz.")
+            rate = int(rate)
+        return SetShaperOutput(**target, source_revision=context.sourceRevision, engine=context.engine,
+                              output_revision=context.outputRevision, device=context.device[0], rate=rate,
+                              block_size=int(context.blockSize[0]))
     if pair == ("markPerformance", "mark_performance") and isinstance(context, MarkPerformanceContext):
         return MarkPerformance(**target, target=context.target)
     if isinstance(context, PerformanceContext) and pair == ("setPerformanceControl", "apply_" + context.control):
@@ -1272,7 +1332,7 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
 
 def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None, local_request,
            runtime=None, spatializer_write=False, *, host_camera=None, capture=None, exports=None, perception=None,
-           recording_storage=None):
+           recording_storage=None, shaper_output=None):
     endpoints = APIRouter()
     native = APIRouter()
 
@@ -1314,6 +1374,11 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                 data.update(mark_data)
                 components[0]["children"].append("experience_marks")
                 components.extend(mark_components)
+            if shaper_output is not None and surface_id == "shaper":
+                output_data, output_components = shaper_output_controls(shaper_output.projection(state), state)
+                data.update(output_data)
+                components[0]["children"].append("shaper_device_controls")
+                components.extend(output_components)
             return data, components
 
         @endpoints.get(f"/{surface_id}")
@@ -1334,11 +1399,13 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
             action = envelope.action
             allowed = {"shaper": SHAPER_ACTIONS, "harmocap": HARMOCAP_ACTIONS}.get(surface_id)
             if (action.surfaceId != surface_id or (allowed is not None and action.name not in allowed)
+                    or (action.name == "setShaperOutput" and surface_id != "shaper")
                     or (action.name in TRACKING_ACTIONS and surface_id != "harmocap")):
                 raise HTTPException(422, "El control no pertenece a este instrumento.")
             try:
                 apply_control(store, domain_command(action), runtime, host_camera=host_camera, capture=capture,
-                              exports=exports, perception=perception, recording_storage=recording_storage)
+                              exports=exports, perception=perception, recording_storage=recording_storage,
+                              shaper_output=shaper_output)
             except RevisionConflict:
                 return JSONResponse({
                     "message": "El laboratorio cambió en otra interfaz. Revisá el estado y volvé a intentarlo.",
