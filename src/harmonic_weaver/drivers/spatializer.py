@@ -6,6 +6,8 @@ from itertools import islice
 import json
 import math
 import os
+import re
+import shutil
 from pathlib import Path
 from secrets import token_hex
 import socket
@@ -22,6 +24,11 @@ SPATIALIZER_CONTRACT_ID = "eaad56d9081d01c4a63646e0055b37b7"
 NATURE_PATH = "/beacon/nature/load"
 RECORDING_REQUEST = "/beacon/recording/v1/request"
 RECORDING_STATUS = "/beacon/recording/v1/status"
+MANAGED_RECORDER_REQUEST = "/beacon/recording/v2/request"
+MANAGED_RECORDER_STATUS = "/beacon/recording/v2/status"
+MANAGED_RECORDER_CONTROL = "/beacon/recording/v2/control"
+MANAGED_TAKE_LIMIT = 8
+MANAGED_TAKE_RESERVE = 192 * 1024**2
 RECORDER_STATES = ("unavailable", "idle", "pending", "recording", "paused")
 SPATIALIZER_CONTROLS = {
     "nature": ("/beacon/nature/gain", 0., 1.),
@@ -260,6 +267,79 @@ class BeaconStateReader:
         self._unanswered_stream: str | None = None
         self.observe_recorder = observe_recorder
         self._recording_retry: tuple[str, float] | None = None
+        self._managed_retry: tuple[str, float] | None = None
+
+    def _managed_recording_state(self, stream, *, force=False):
+        retry = self._managed_retry
+        if not force and retry is not None and retry[0] == stream and time.monotonic() < retry[1]:
+            return None
+        challenge = token_hex(8)
+
+        def matches(address, args):
+            return (address == MANAGED_RECORDER_STATUS and len(args) == 5 and args[:2] == [stream, challenge]
+                    and args[2] in RECORDER_STATES and type(args[3]) is int and args[3] >= 0
+                    and isinstance(args[4], str) and (not args[4] or re.fullmatch(r"[0-9a-f]{32}", args[4])))
+
+        try:
+            self._socket.send(encode_message(MANAGED_RECORDER_REQUEST, [stream, challenge]))
+            reply = _receive_matching(self._socket, lambda items: any(matches(*entry) for entry in items),
+                                      time.monotonic() + .2)
+        except (OSError, ValueError):
+            self._managed_retry = (stream, time.monotonic() + 5)
+            return None
+        self._managed_retry = None
+        status, revision, take = next(args[2:] for address, args in reply if matches(address, args))
+        return {"status": status, "revision": revision, "take": take}
+
+    def control_recording(self, *, stream, revision, operation, take, directory):
+        """Send the guarded command once and check the same take for an effect."""
+        with self._lock:
+            before = self._refresh()
+            if before is None:
+                raise TimeoutError("Spatializer is unavailable")
+            current = before.get("managedRecorder")
+            if (before["stream_id"] != stream or current is None
+                    or (current["revision"], current["take"]) != (revision, take)):
+                raise BeaconStateChanged
+            if operation == "start":
+                if current["status"] != "idle":
+                    raise BeaconStateChanged
+                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if (directory.is_symlink() or len(list(islice(directory.iterdir(), MANAGED_TAKE_LIMIT))) >= MANAGED_TAKE_LIMIT
+                        or shutil.disk_usage(directory).free < MANAGED_TAKE_RESERVE):
+                    raise ValueError("El espacio de tomas está lleno. Revisalo antes de grabar.")
+                take = token_hex(16)
+            elif current["status"] not in ("recording", "paused") or not take:
+                raise BeaconStateChanged
+            self._socket.send(encode_message(MANAGED_RECORDER_CONTROL, [stream, revision, operation, take]))
+            deadline = time.monotonic() + 3.5
+            while time.monotonic() < deadline:
+                observed = self._managed_recording_state(stream, force=True)
+                if observed is not None:
+                    state = observed["status"]
+                    if observed["take"] == take and observed["revision"] > revision:
+                        confirmed = ("recording", "paused") if operation == "start" else ("idle",)
+                        if state in confirmed:
+                            if operation == "start" or self._closed_recording(directory / f"{take}.wav"):
+                                self._result = {**before, "recording": state, "managedRecorder": observed}
+                                self._checked_at = time.monotonic()
+                                return self._result
+                    elif observed["revision"] > revision:
+                        raise BeaconStateChanged
+                time.sleep(.12)
+            raise TimeoutError("Spatializer did not confirm the recorder command")
+
+    @staticmethod
+    def _closed_recording(file):
+        import soundfile
+
+        try:
+            if file.is_file() and not file.is_symlink():
+                info = soundfile.info(file)
+                return info.frames > 0 and info.channels == 2 and info.format in {"WAV", "WAVEX"}
+        except (OSError, RuntimeError):
+            pass
+        return False
 
     def _recording_state(self, stream):
         retry = self._recording_retry
@@ -313,7 +393,13 @@ class BeaconStateReader:
             self._unanswered_stream = None
             self._result = snapshot["dump"]
             if self.observe_recorder:
-                self._result["recording"] = self._recording_state(self._result["stream_id"])
+                stream = self._result["stream_id"]
+                managed = self._managed_recording_state(stream)
+                if managed is not None:
+                    self._result["managedRecorder"] = managed
+                    self._result["recording"] = managed["status"]
+                else:
+                    self._result["recording"] = self._recording_state(stream)
         except (OSError, RuntimeError, ValueError):
             self._result = None
         self._checked_at = time.monotonic()

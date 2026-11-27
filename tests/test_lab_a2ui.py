@@ -940,7 +940,7 @@ def test_spatializer_band_writes_require_opt_in_and_osc_readback(tmp_path, stand
                         *(encode_message(field, [value]) for field, value in values.items()),
                         encode_message("/beacon/state/end", ["stream", seq]),
                     ])
-                elif operation == "/beacon/recording/v1/request":
+                elif operation in {"/beacon/recording/v1/request", "/beacon/recording/v2/request"}:
                     continue  # Legacy recorder status is not implemented by this fixture.
                 else:
                     assert operation in {address, band_gain, band_solo}
@@ -1049,7 +1049,7 @@ def test_nature_layer_is_confirmed_and_private(tmp_path):
                     if pending is not None:
                         values[NATURE_PATH], pending = pending, None
                         sequence += 1
-                elif operation == "/beacon/recording/v1/request":
+                elif operation in {"/beacon/recording/v1/request", "/beacon/recording/v2/request"}:
                     continue  # Legacy recorder status is not implemented by this fixture.
                 else:
                     writes.append((operation, args))
@@ -1152,7 +1152,7 @@ def test_spatializer_presets_use_the_confirmed_mix_and_existing_disk_library(tmp
                         *(encode_message(field, [value]) for field, value in values.items()),
                         encode_message("/beacon/state/end", ["stream", sequence]),
                     ]), peer)
-                elif message == "/beacon/recording/v1/request":
+                elif message in {"/beacon/recording/v1/request", "/beacon/recording/v2/request"}:
                     continue
                 elif message == "/beacon/reset":
                     assert commands == [("/beacon/reset", [])]
@@ -1575,7 +1575,9 @@ def test_spatializer_recording_readback_uses_matching_stream_and_challenge():
     from threading import Event
 
     from harmonic_weaver.contract_codec import decode_bundle, encode_bundle, encode_message
-    from harmonic_weaver.drivers.spatializer import RECORDING_REQUEST, RECORDING_STATUS, SPATIALIZER_CONTRACT_ID
+    from harmonic_weaver.drivers.spatializer import (
+        MANAGED_RECORDER_REQUEST, RECORDING_REQUEST, RECORDING_STATUS, SPATIALIZER_CONTRACT_ID,
+    )
     from harmonic_weaver.lab.spatializer_app import create_spatializer_app
 
     finished = Event()
@@ -1605,6 +1607,8 @@ def test_spatializer_recording_readback_uses_matching_stream_and_challenge():
                         encode_message("/beacon/mix", [.5]),
                         encode_message("/beacon/state/end", [stream, 1]),
                     ]), peer)
+                elif address == MANAGED_RECORDER_REQUEST:
+                    continue
                 else:
                     assert address == RECORDING_REQUEST, "a read opened a path that mutates the engine"
                     observed_stream, token = args
@@ -1641,3 +1645,111 @@ def test_spatializer_recording_readback_uses_matching_stream_and_challenge():
         finally:
             finished.set()
         server.result()
+
+
+def test_spatializer_recording_guards_writes_and_confirms_the_same_closed_file(tmp_path):
+    import socket
+    import wave
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from harmonic_weaver.contract_codec import decode_bundle, encode_bundle, encode_message
+    from harmonic_weaver.drivers.spatializer import (
+        MANAGED_RECORDER_CONTROL, MANAGED_RECORDER_REQUEST, MANAGED_RECORDER_STATUS, SPATIALIZER_CONTRACT_ID,
+    )
+    from harmonic_weaver.lab.spatializer_app import create_spatializer_app
+
+    finished = Event()
+    fail_close = Event()
+    takes = tmp_path / "takes"
+    effects = []
+    state = ["idle", 0, ""]
+    contract = SPATIALIZER_CONTRACT_ID
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as osc, ThreadPoolExecutor(1) as worker:
+        osc.bind(("127.0.0.1", 0))
+        osc.settimeout(.1)
+
+        def serve():
+            while not finished.is_set():
+                try:
+                    packet, peer = osc.recvfrom(1024)
+                except TimeoutError:
+                    continue
+                [(address, args)] = decode_bundle(packet)
+                if address == "/beacon/hello/request":
+                    reply = encode_message("/beacon/hello", ["beacon-spatial", "stream", "1.0.0", "test", contract, 1])
+                elif address == "/beacon/state":
+                    reply = encode_bundle([
+                        encode_message("/beacon/state/begin", ["stream", 1, contract]),
+                        encode_message("/beacon/master", [1.0]), encode_message("/beacon/mix", [.5]),
+                        encode_message("/beacon/state/end", ["stream", 1]),
+                    ])
+                elif address == MANAGED_RECORDER_REQUEST:
+                    reply = encode_message(MANAGED_RECORDER_STATUS, [*args, *state])
+                else:
+                    assert address == MANAGED_RECORDER_CONTROL
+                    stream, revision, operation, take = args
+                    assert stream == "stream" and revision == state[1]
+                    effects.append((operation, take))
+                    if operation == "start":
+                        assert state[0] == "idle" and takes.is_dir()
+                        state[:] = ["recording", revision + 1, take]
+                    else:
+                        assert operation == "stop" and take == state[2] and state[0] == "recording"
+                        if not fail_close.is_set():
+                            with wave.open(str(takes / f"{take}.wav"), "wb") as audio:
+                                audio.setparams((2, 2, 48000, 0, "NONE", "not compressed"))
+                                audio.writeframes(b"\0" * 128)
+                        state[:] = ["idle", revision + 1, take]
+                    continue
+                osc.sendto(reply, peer)
+
+        running = worker.submit(serve)
+        try:
+            app = create_spatializer_app(osc.getsockname()[1], writable=True, recording_dir=takes)
+            with TestClient(app, base_url="http://127.0.0.1") as client:
+                base = "/api/a2ui/spatializer"
+                recorder = "/api/lab/spatializer/recording"
+                page = client.get(base).json()[0]["createSurface"]
+                assert not takes.exists() and not effects
+                button = next(node for node in page["components"] if node["id"] == "start_spatial_record")
+                assert button["action"]["event"]["name"] == "controlSpatializerRecord"
+                start = {"operation": "start", "stream": "stream", "revisionNumber": 0, "take": ""}
+                assert client.post(recorder, json={**start, "take": "../private.wav"}).status_code == 422
+                assert client.post(recorder, json={**start, "revisionNumber": 1}).status_code == 409
+                with client.websocket_connect(f"ws://127.0.0.1{base}/live") as peer:
+                    peer.receive_json()
+                    opened = client.post(recorder, json=start)
+                    assert opened.status_code == 200, opened.text
+                    observed = opened.json()["managedRecorder"]
+                    assert observed["status"] == "recording"
+                    assert peer.receive_json()
+                    assert client.post(recorder, json=start).status_code == 409
+                    stop = {"operation": "stop", "stream": "stream", "revisionNumber": 1, "take": observed["take"]}
+                    assert client.post(recorder, json={**stop, "take": "a" * 32}).status_code == 409
+                    stopped = client.post(recorder, json=stop)
+                    assert stopped.status_code == 200, stopped.text
+                    assert stopped.json()["managedRecorder"]["status"] == "idle"
+                    assert peer.receive_json()
+                assert [effect[0] for effect in effects] == ["start", "stop"]
+                assert effects[0][1] == effects[1][1]
+                assert str(takes) not in stopped.text
+                for n in range(7):
+                    (takes / f"prior-take-{n}.wav").touch()
+                full = client.post(recorder, json={**start, "revisionNumber": 2, "take": observed["take"]})
+                assert full.status_code == 422 and len(effects) == 2
+
+                (takes / "prior-take-0.wav").unlink()
+                fail_close.set()
+                new_take = client.post(recorder, json={**start, "revisionNumber": 2, "take": observed["take"]})
+                assert new_take.status_code == 200, new_take.text
+                current = new_take.json()["managedRecorder"]
+                unconfirmed = client.post(recorder, json={**stop, "revisionNumber": current["revision"],
+                                                           "take": current["take"]})
+                assert unconfirmed.status_code == 503 and len(effects) == 4
+                assert effects[-2] == ("start", current["take"])
+                assert effects[-1] == ("stop", current["take"])
+        finally:
+            finished.set()
+        running.result()

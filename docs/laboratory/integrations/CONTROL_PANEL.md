@@ -280,22 +280,28 @@ Physical audio verification remains pending.
 ### Spatializer recorder observation
 
 The private standalone adapter reads the recorder from SuperCollider
-after a confirmed mix snapshot. A versioned optional query matches both
-the current stream and a fresh challenge. The web and Three.js table
-show idle, pending, recording, paused or unavailable. Pending is
-distinct from a running recorder and a lost reply is shown as
-unconfirmed. The existing 68-value OSC mix snapshot remains unchanged.
-The native recorder's running status does not establish that a finished
-file is closed or readable.
+after a confirmed mix snapshot. Versioned optional queries match the
+engine stream and a fresh challenge. The web and Three.js table show idle,
+pending, recording, paused or unavailable. A lost reply leaves the state
+unconfirmed. The existing 68-value mix snapshot remains unchanged.
 
-In an isolated Chromium run, both views observed idle, pending,
-recording, paused and idle from the same OSC simulator. Tests rejected
-mismatched streams and challenges and verified missing recorder
-capability does not affect the mix. The qualification invoked no
-recording commands and created no audio file. Explicit recorder
-start and stop still belong to the existing local interface. The
-native engine extension `ffb4235` and adapter await receiving
-qualification on Legion.
+**Grabar salida estéreo (hasta 60 s)** and **Detener y cerrar la toma**
+use the v2 recorder's observed revision and take identity. A server-owned
+directory contains the bounded takes, with at most eight files and a
+free-space check before start. The command is sent once. Start is
+confirmed against the selected take and a running recorder. Explicit
+stop waits for the native close and requires a readable, nonempty stereo
+WAV. Mere idle status does not claim that a file was closed. The direct
+JACK microphone is outside the recorder's stereo output buses.
+
+The local worktable started a simulated recorder and the web confirmed
+the take. The web stopped the same take and the worktable reflected its
+closure after the adapter read the synthetic WAV. The fixture omitted
+the file on a second stop and the worktable reported that closure was
+unconfirmed. Tests covered stale revisions, a different take identity,
+missing capability and storage limits. This did not capture audio or
+exercise the SuperCollider process on Legion. The matched engine, Lab
+adapter, web renderer and Holodeck update await receiving qualification.
 
 ## HarMoCAP capture and export profiles
 

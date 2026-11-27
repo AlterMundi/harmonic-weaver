@@ -21,7 +21,7 @@ from .controls import (
     CaptureBodyPose, ALGORITHM_FIELDS, AlgorithmSection, SetAlgorithmSection, SetVoiceRoute, CreateVoiceRoute,
     ReplaceActiveVoiceRoute, RemoveVoiceRoute, EditVoiceRoute, EditVoiceRouteTerm, AppendVoiceRouteTerm,
     RemoveVoiceRouteTerm, VoiceRouteSettings, VoiceRouteTerm, route_macro_targets,
-    SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, apply_control, controls_state, spatializer_controls,
+    SpatializerChange, SpatializerNature, SpatializerPreset, SpatializerMixRevision, SpatializerRecording, apply_control, controls_state, spatializer_controls,
 )
 from .routing import signal_catalog
 from .store import RevisionConflict, SessionStore
@@ -382,11 +382,11 @@ class FaceEnvelope(Contract):
 
 
 class SpatializerAction(Contract):
-    name: Literal["setSpatializerControl", "setSpatializerNature", "setSpatializerPreset", "resetSpatializerMix"]
+    name: Literal["setSpatializerControl", "setSpatializerNature", "setSpatializerPreset", "resetSpatializerMix", "controlSpatializerRecord"]
     surfaceId: Literal["spatializer"]
     sourceComponentId: str = Field(max_length=24)
     timestamp: AwareDatetime = Field(strict=False)
-    context: SpatializerChange | SpatializerNature | SpatializerPreset | SpatializerMixRevision
+    context: SpatializerChange | SpatializerNature | SpatializerPreset | SpatializerMixRevision | SpatializerRecording
     userMessage: str | None = None
     catalogId: str | None = None
     metadata: dict | None = None
@@ -1853,6 +1853,22 @@ def spatializer_surface(state):
         children.append("spatializer_recording")
         components.append({"id": "spatializer_recording", "component": "Text",
                            "text": path("recordingStatus")})
+    recorder = state.get("managedRecorder")
+    if state["writable"] and recorder is not None:
+        data["recorder"] = {**recorder, "stream": state["stream"]}
+        status = recorder["status"]
+        if status == "idle":
+            operation, label = "start", "Grabar salida estéreo (hasta 60 s)"
+        elif status in ("recording", "paused") and recorder["take"]:
+            operation, label = "stop", "Detener y cerrar la toma"
+        else:
+            operation = None
+        if operation is not None:
+            ident = f"{operation}_spatial_record"
+            children.append(ident)
+            components.extend(button(ident, label, "controlSpatializerRecord", revision=False,
+                                     operation=operation, stream=path("recorder/stream"),
+                                     revisionNumber=path("recorder/revision"), take=path("recorder/take")))
     routing = state.get("routing")
     if routing is not None:
         connection = {"connected": "Conectada", "partial": "Conexión parcial", "disconnected": "Sin conexión"}
@@ -1981,7 +1997,7 @@ def spatializer_surface(state):
 
 
 def spatializer_router(spatializer: BeaconStateReader | None, local_request, spatializer_write=False, *,
-                       nature_samples=None, presets=None, routing=None):
+                       nature_samples=None, presets=None, routing=None, recording_dir=None):
     endpoints = APIRouter()
     native = APIRouter()
 
@@ -1994,6 +2010,8 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
             projected["routing"] = routing.read() if refresh_routing else routing.current()
         if spatializer is not None and spatializer.observe_recorder:
             projected.setdefault("recording", "unknown")
+        if recording_dir is None:
+            projected.pop("managedRecorder", None)
         return projected
 
     def spatializer_state():
@@ -2039,6 +2057,19 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
             raise HTTPException(503, "Spatializer no confirmó el cambio de muestra.") from exc
         return controls(dump)
 
+    @native.post("/api/lab/spatializer/recording")
+    def record_spatializer(command: SpatializerRecording):
+        if not spatializer_write or spatializer is None or recording_dir is None:
+            raise HTTPException(403, "Esta estación no tiene habilitado el grabador de Spatializer.")
+        try:
+            return controls(spatializer.control_recording(
+                stream=command.stream, revision=command.revisionNumber, operation=command.operation,
+                take=command.take, directory=recording_dir))
+        except BeaconStateChanged as exc:
+            raise HTTPException(409, "Cambió el grabador. Revisá su estado antes de continuar.") from exc
+        except OSError as exc:
+            raise HTTPException(503, "El motor no confirmó la grabación o el cierre de la toma.") from exc
+
     @native.post("/api/lab/spatializer/reset")
     def reset_spatializer(command: SpatializerMixRevision):
         if not spatializer_write or spatializer is None:
@@ -2080,6 +2111,9 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
     def write_spatializer(envelope: SpatializerEnvelope):
         action = envelope.action
         command = action.context
+        if action.name == "controlSpatializerRecord" and isinstance(command, SpatializerRecording):
+            if action.sourceComponentId == f"{command.operation}_spatial_record":
+                return initial_message("spatializer", *spatializer_surface(record_spatializer(command)))
         if action.name == "resetSpatializerMix" and type(command) is SpatializerMixRevision:
             if action.sourceComponentId == "reset_spatial_mix":
                 return initial_message("spatializer", *spatializer_surface(reset_spatializer(command)))

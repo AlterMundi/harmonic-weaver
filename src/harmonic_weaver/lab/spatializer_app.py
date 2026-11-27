@@ -14,7 +14,8 @@ from .spatializer_presets import SpatializerPresets
 
 
 def create_spatializer_app(osc_port: int, *, writable: bool = False, sample_root: Path | None = None,
-                           preset_dir: Path | None = None, routing: SpatializerRoutingReader | None = None) -> FastAPI:
+                           preset_dir: Path | None = None, routing: SpatializerRoutingReader | None = None,
+                           recording_dir: Path | None = None) -> FastAPI:
     reader = BeaconStateReader(osc_port, observe_recorder=True)
 
     @asynccontextmanager
@@ -44,7 +45,7 @@ def create_spatializer_app(osc_port: int, *, writable: bool = False, sample_root
 
     samples = NatureSamples(sample_root) if sample_root is not None else None
     presets = SpatializerPresets(preset_dir) if preset_dir is not None else None
-    app.include_router(spatializer_router(reader, local_request, writable, nature_samples=samples, presets=presets, routing=routing))
+    app.include_router(spatializer_router(reader, local_request, writable, nature_samples=samples, presets=presets, routing=routing, recording_dir=recording_dir))
     return app
 
 
@@ -62,7 +63,8 @@ def main():
     routing = (SpatializerRoutingReader(args.jack_routes, os.environ.get("BEACON_OUTPUT_TARGET", "r24"))
                if args.jack_routes else None)
     uvicorn.run(create_spatializer_app(args.osc_port, writable=args.write, sample_root=args.samples,
-                                     preset_dir=args.presets, routing=routing),
+                                     preset_dir=args.presets, routing=routing,
+                                     recording_dir=Path.home() / ".local/share/harmonic-lab/spatializer-takes"),
                 host="127.0.0.1", port=args.port, log_level="warning")
 
 

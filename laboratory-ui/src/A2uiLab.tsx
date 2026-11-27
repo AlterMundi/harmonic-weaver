@@ -322,7 +322,11 @@ function Lab() {
               if (typeof id === "string" && routeViewPattern.test(id)) openRoute(id);
             }
           } else if (response.status === 503) {
-            statusFor("No se pudo confirmar el cambio.");
+            statusFor(message.action.name === "controlSpatializerRecord"
+              ? (message.action.context?.operation === "stop"
+                ? "Spatializer todavía no confirmó el cierre de la toma."
+                : "Spatializer todavía no confirmó el inicio de la toma.")
+              : "No se pudo confirmar el cambio.");
           } else {
             statusFor("No se pudo aplicar el cambio.");
           }

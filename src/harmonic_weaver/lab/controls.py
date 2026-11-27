@@ -763,6 +763,13 @@ class SpatializerNature(Contract):
     sample: list[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = Field(max_length=1)
 
 
+class SpatializerRecording(Contract):
+    stream: str = Field(min_length=1, max_length=128)
+    revisionNumber: int = Field(ge=0, le=2147483647)
+    operation: Literal["start", "stop"]
+    take: str = Field(pattern=r"^(?:[0-9a-f]{32})?$")
+
+
 class SpatializerMixRevision(Contract):
     stream: str = Field(min_length=1, max_length=128)
     mixRevision: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -801,4 +808,6 @@ def spatializer_controls(dump, *, writable, samples=None):
     }
     if recording is not None:
         state["recording"] = recording if recording in RECORDER_STATES else "unknown"
+    if confirmed and dump.get("managedRecorder") is not None:
+        state["managedRecorder"] = dump["managedRecorder"]
     return state
