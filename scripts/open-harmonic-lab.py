@@ -49,20 +49,40 @@ def component_ready(port, title):
 
 
 def ensure_component(kind):
-    port,title,session,flags,seconds=(5050,'Spatializer','harmonic-lab',[],60) if kind=='audio' else (8765,'Weaver','harmonic-lab-body',['--body-only'],200)
-    if component_ready(port,title):return 'reused'
-    with socket.socket() as sock:
-        if sock.connect_ex(('127.0.0.1',port))==0:raise RuntimeError('La interfaz está ocupada por otra aplicación')
+    if kind=='audio':
+        return ensure_lab_session(5050,'harmonic-lab',['--no-guitar-controller'],60,
+                                  lambda:component_ready(5050,'Spatializer'))
+    return ensure_lab_session(8765,'harmonic-lab-body',['--body-only'],200,
+                              lambda:component_ready(8765,'Weaver'))
+
+
+def spatializer_projection_ready():
+    try:
+        with build_opener(ProxyHandler({})).open('http://127.0.0.1:5051/health',timeout=.8) as response:
+            return json.loads(response.read(1024)) == {'surface':'spatializer','ready':True}
+    except (OSError, ValueError):
+        return False
+
+
+def ensure_spatializer_projection():
+    return ensure_lab_session(5051,'harmonic-lab-spatializer-a2ui',['--spatializer-projection-only'],20,
+                              spatializer_projection_ready)
+
+
+def ensure_lab_session(port,session,flags,seconds,ready_check):
+    if ready_check():return 'reused'
     checkout=Path.home()/'Projects/harmonic-weaver'
     entry=checkout/'scripts/start-live-stack.sh'
     if not entry.is_file():raise RuntimeError('Falta la instalación del laboratorio')
     if subprocess.run(['tmux','has-session','-t','='+session],capture_output=True,timeout=4).returncode:
+        with socket.socket() as sock:
+            if sock.connect_ex(('127.0.0.1',port))==0:raise RuntimeError('La interfaz está ocupada por otra aplicación')
         command=shlex.join([str(entry),'--guitar-lab',*flags])
         # Session entry owns its finite children and bounded component logs.
         subprocess.run(['tmux','new-session','-d','-s',session,command],check=True,timeout=4)
     deadline=time.monotonic()+seconds
     while time.monotonic()<deadline:
-        if component_ready(port,title):return 'started'
+        if ready_check():return 'started'
         if subprocess.run(['tmux','has-session','-t','='+session],capture_output=True,timeout=4).returncode:
             raise RuntimeError('El laboratorio no pudo iniciar. Consultá el registro de la sesión.')
         time.sleep(.4)

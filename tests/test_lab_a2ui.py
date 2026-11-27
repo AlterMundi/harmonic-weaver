@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+import pytest
 
 from harmonic_weaver.lab.app import create_app
 
@@ -190,12 +191,14 @@ def test_video_transport_is_shared_and_rejects_stale_source(tmp_path):
         store.close()
 
 
-def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path):
+@pytest.mark.parametrize("standalone", [False, True])
+def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path, standalone):
     import socket
     from concurrent.futures import ThreadPoolExecutor
 
     from harmonic_weaver.contract_codec import decode_bundle, encode_bundle, encode_message
     from harmonic_weaver.drivers.spatializer import SPATIALIZER_CONTRACT_ID
+    from harmonic_weaver.lab.spatializer_app import create_spatializer_app
 
     contract = SPATIALIZER_CONTRACT_ID
     address = "/beacon/q/6"
@@ -220,64 +223,72 @@ def test_spatializer_width_write_requires_opt_in_and_real_readback(tmp_path):
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as engine, ThreadPoolExecutor(1) as worker:
         engine.bind(("127.0.0.1", 0))
-        engine.settimeout(3)
+        from threading import Event
 
-        def receive(peer=None):
-            packet, source = engine.recvfrom(4096)
-            assert peer is None or source == peer
-            return decode_bundle(packet), source
-
-        def dump(value, seq, peer=None, gain=1.25):
-            hello, source = receive(peer)
-            assert hello == [("/beacon/hello/request", [])]
-            engine.sendto(encode_message("/beacon/hello",
-                ["beacon-spatial", "stream", "1.0.0", "test", contract, seq]), source)
-            query, _ = receive(source)
-            assert query == [("/beacon/state", [contract])]
-            engine.sendto(encode_bundle([
-                encode_message("/beacon/state/begin", ["stream", seq, contract]),
-                encode_message("/beacon/master", [0.75]),
-                encode_message("/beacon/mix", [0.5]),
-                encode_message(address, [value]),
-                encode_message(band_gain, [gain]),
-                encode_message("/beacon/state/end", ["stream", seq]),
-            ]), source)
-            return source
+        engine.settimeout(.1)
+        finished = Event()
+        writes = []
 
         def instrument():
-            peer = dump(0.25, 1)  # First write carries a stale expected value.
-            dump(0.25, 1, peer)
-            change, _ = receive(peer)
-            assert change == [(address, [0.125])]
-            dump(0.125, 2, peer)
-            dump(0.125, 2, peer)
-            change, _ = receive(peer)
-            assert change == [(band_gain, [1.5])]
-            dump(0.125, 3, peer, gain=1.5)
+            values = {"/beacon/master": 0.75, "/beacon/mix": 0.5, address: 0.25, band_gain: 1.25}
+            seq = 1
+            while not finished.is_set():
+                try:
+                    packet, peer = engine.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                [(operation, args)] = decode_bundle(packet)
+                if operation == "/beacon/hello/request":
+                    assert args == []
+                    reply = encode_message("/beacon/hello",
+                        ["beacon-spatial", "stream", "1.0.0", "test", contract, seq])
+                elif operation == "/beacon/state":
+                    assert args == [contract]
+                    reply = encode_bundle([
+                        encode_message("/beacon/state/begin", ["stream", seq, contract]),
+                        *(encode_message(field, [value]) for field, value in values.items()),
+                        encode_message("/beacon/state/end", ["stream", seq]),
+                    ])
+                else:
+                    assert operation in {address, band_gain}
+                    writes.append((operation, args))
+                    values[operation] = args[0]
+                    seq += 1
+                    continue
+                engine.sendto(reply, peer)
 
         observed = worker.submit(instrument)
-        app = create_app(tmp_path / "write", spatializer_osc_port=engine.getsockname()[1], spatializer_write=True)
-        with TestClient(app, base_url="http://127.0.0.1") as client:
-            assert write(client, 0.25, 0.0).status_code == 422
-            assert write(client, 0.5, 0.125).status_code == 409
-            response = write(client, 0.25, 0.125)
-            assert response.status_code == 200
-            projected = response.json()["createSurface"]["dataModel"]["controls"]["q6"]
-            assert projected == {"observed": 0.125, "desired": 0.125}
-            with client.websocket_connect("ws://127.0.0.1/api/a2ui/spatializer/live") as peer:
-                current = peer.receive_json()[0]["createSurface"]["dataModel"]["controls"]["q6"]
-                assert current == projected
-                state = client.get(domain).json()
-                assert state["controls"]["gain6"] == 1.25
-                action = {"control": "gain6", "stream": state["stream"], "expected": 1.25, "target": 1.5}
-                assert client.post(domain, json={**action, "control": "record"}).status_code == 422
-                written = client.post(domain, json=action)
-                assert written.status_code == 200
-                assert written.json()["controls"]["gain6"] == 1.5
-                updates = peer.receive_json()
-                assert [message["updateDataModel"]["path"] for message in updates] == ["/controls/gain6"]
-                assert updates[0]["updateDataModel"]["value"]["observed"] == 1.5
+        try:
+            port = engine.getsockname()[1]
+            app = (create_spatializer_app(port, writable=True) if standalone else
+                   create_app(tmp_path / "write", spatializer_osc_port=port, spatializer_write=True))
+            with TestClient(app, base_url="http://127.0.0.1") as client:
+                if standalone:
+                    assert client.get("/api/a2ui/weaver").status_code == 404
+                    assert client.get(domain, headers={"Origin": "https://other.invalid"}).status_code == 403
+                assert write(client, 0.25, 0.0).status_code == 422
+                assert write(client, 0.5, 0.125).status_code == 409
+                response = write(client, 0.25, 0.125)
+                assert response.status_code == 200
+                projected = response.json()["createSurface"]["dataModel"]["controls"]["q6"]
+                assert projected == {"observed": 0.125, "desired": 0.125}
+                with client.websocket_connect("ws://127.0.0.1/api/a2ui/spatializer/live") as peer:
+                    current = peer.receive_json()[0]["createSurface"]["dataModel"]["controls"]["q6"]
+                    assert current == projected
+                    state = client.get(domain).json()
+                    assert state["controls"]["gain6"] == 1.25
+                    action = {"control": "gain6", "stream": state["stream"], "expected": 1.25, "target": 1.5}
+                    assert client.post(domain, json={**action, "control": "record"}).status_code == 422
+                    written = client.post(domain, json=action)
+                    assert written.status_code == 200
+                    assert written.json()["controls"]["gain6"] == 1.5
+                    updates = peer.receive_json()
+                    assert [message["updateDataModel"]["path"] for message in updates] == ["/controls/gain6"]
+                    assert updates[0]["updateDataModel"]["value"]["observed"] == 1.5
+        finally:
+            finished.set()
         observed.result()
+        assert writes == [(address, [0.125]), (band_gain, [1.5])]
 
 
 def test_direct_actor_and_projection_operate_on_the_same_lab(tmp_path):

@@ -83,6 +83,16 @@ class Stack:
         except Exception:return False
 
     def run(self):
+        if getattr(self.args,'spatializer_projection_only',False):
+            python = Path(os.environ.get('WEAVER_PYTHON', ROOT/'.venv/bin/python'))
+            if not python.is_file():
+                raise RuntimeError('Falta el entorno de la proyección de Spatializer')
+            env = dict(os.environ, PYTHONPATH=str(ROOT/'src'), PYTHONDONTWRITEBYTECODE='1')
+            self.start('projection', [str(python), '-m', 'harmonic_weaver.lab.spatializer_app', '--write'], ROOT, env)
+            self.wait_ready('projection', lambda: alive('http://127.0.0.1:5051/health'), 12)
+            self.record('ready')
+            self.wait_for_end()
+            return
         env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',BEACON_OUTPUT_TARGET=os.environ.get('BEACON_OUTPUT_TARGET','r24'),
                  BEACON_LOG_DIR=str(self.state/'spatializer'))
         self.audio_snapshot=None
@@ -118,6 +128,9 @@ class Stack:
         if not body_only:print('Spatializer: http://localhost:5050'+('' if self.args.no_guitar_controller else ' · Guitarra: http://localhost:18879'),flush=True)
         if self.args.with_weaver or body_only:print('Weaver/HarMoCAP: http://localhost:8765 · elegir fuente no activa la cámara automáticamente.',flush=True)
         print('Ctrl+C cierra sólo los componentes iniciados aquí; los que ya estaban abiertos se conservan.',flush=True)
+        self.wait_for_end()
+
+    def wait_for_end(self):
         while not self.stop.wait(.5):
             for name,child in self.children.items():
                 if child.poll() is not None:raise RuntimeError(name+' exited during the session')
@@ -145,7 +158,9 @@ def main():
     parser.add_argument('--guitar-panel-dir',type=Path,default=Path.home()/'.local/share/hbg-cyberbrick/panel')
     parser.add_argument('--state-dir',type=Path,default=Path.home()/'.local/state/harmonic-lab')
     parser.add_argument('--no-guitar-controller',action='store_true',help='run audio/body software without requiring a CyberBrick motor controller')
-    parser.add_argument('--body-only',action='store_true',help='start/reuse only the existing body laboratory in its bounded component session')
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--body-only',action='store_true',help='start/reuse only the existing body laboratory in its bounded component session')
+    mode.add_argument('--spatializer-projection-only',action='store_true',help='project an existing Spatializer engine without opening audio or body services')
     parser.add_argument('--with-weaver',action='store_true',help='also start the usual Weaver/Shaper laboratory; camera remains an explicit UI choice')
     parser.add_argument('--hours',type=float,default=8)
     args=parser.parse_args()
@@ -153,6 +168,7 @@ def main():
     for p in (args.spatializer_dir/'start-beacon.sh',args.spatializer_dir/'bounded_log.py',args.spatializer_dir/'beacon_routes.py'):
         if not p.is_file():parser.error('Update the existing Spatializer checkout first: missing '+p.name)
     if args.body_only:args.state_dir=args.state_dir/'body'
+    if args.spatializer_projection_only:args.state_dir=args.state_dir/'spatializer-projection'
     stack=Stack(args)
     for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,lambda *_:stack.stop.set())
     failure=None

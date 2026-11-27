@@ -2,6 +2,7 @@
 import asyncio
 import json
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -88,6 +89,14 @@ class SpatializerAction(Contract):
 class SpatializerEnvelope(Contract):
     version: Literal["1.0"]
     action: SpatializerAction
+
+
+def local_request(headers):
+    host = headers.get("host", "")
+    if urlsplit(f"http://{host}").hostname not in {"localhost", "127.0.0.1", "::1"}:
+        return False
+    origin = headers.get("origin")
+    return origin is None or origin in {f"http://{host}", f"https://{host}"}
 
 
 def path(name):
@@ -392,49 +401,9 @@ def event_stream(surface_id, read, interval):
                              headers={"Cache-Control": "no-store"})
 
 
-def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None, local_request,
-           runtime=None, spatializer_write=False):
+def spatializer_router(spatializer: BeaconStateReader | None, local_request, spatializer_write=False):
     endpoints = APIRouter()
     native = APIRouter()
-
-    @endpoints.get("/weaver")
-    def read_surface():
-        return JSONResponse([initial_message(SURFACE, *surface(snapshot()))], headers={"Cache-Control": "no-store"})
-
-    @endpoints.websocket("/weaver/live")
-    async def weaver_live(websocket: WebSocket):
-        await project(websocket, local_request, SURFACE, lambda: surface(snapshot()), .1)
-
-    @endpoints.get("/weaver/events")
-    async def weaver_events():
-        return event_stream(SURFACE, lambda: surface(snapshot()), .1)
-
-    @endpoints.get("/rostro")
-    def read_face():
-        return JSONResponse([initial_message("rostro", *face_surface(store.face_tuning()))],
-                            headers={"Cache-Control": "no-store"})
-
-    @endpoints.websocket("/rostro/live")
-    async def live_face(websocket: WebSocket):
-        await project(websocket, local_request, "rostro", lambda: face_surface(store.face_tuning()), .1)
-
-    @endpoints.get("/rostro/events")
-    async def face_events():
-        return event_stream("rostro", lambda: face_surface(store.face_tuning()), .1)
-
-    @endpoints.post("/rostro/actions")
-    def tune_face(envelope: FaceEnvelope):
-        action = envelope.action
-        context = action.context
-        if action.sourceComponentId == "reset_tuning" and context.fundamentalHz != FACE_HOME_HZ:
-            raise ValueError("El restablecimiento usa la afinación de referencia.")
-        try:
-            tuning = store.set_face_tuning(SetFaceFundamental(
-                session_id=context.sessionId, revision=context.revision,
-                fundamental_hz=context.fundamentalHz))
-        except RevisionConflict as exc:
-            raise HTTPException(409, str(exc)) from exc
-        return initial_message("rostro", *face_surface(tuning))
 
     def spatializer_state():
         return spatializer_controls(spatializer.read() if spatializer else None, writable=spatializer_write)
@@ -484,6 +453,54 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
     async def spatializer_events():
         return event_stream("spatializer", read_spatializer_surface, 1)
 
+    native.include_router(endpoints, prefix="/api/a2ui")
+    return native
+
+
+def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None, local_request,
+           runtime=None, spatializer_write=False):
+    endpoints = APIRouter()
+    native = APIRouter()
+
+    @endpoints.get("/weaver")
+    def read_surface():
+        return JSONResponse([initial_message(SURFACE, *surface(snapshot()))], headers={"Cache-Control": "no-store"})
+
+    @endpoints.websocket("/weaver/live")
+    async def weaver_live(websocket: WebSocket):
+        await project(websocket, local_request, SURFACE, lambda: surface(snapshot()), .1)
+
+    @endpoints.get("/weaver/events")
+    async def weaver_events():
+        return event_stream(SURFACE, lambda: surface(snapshot()), .1)
+
+    @endpoints.get("/rostro")
+    def read_face():
+        return JSONResponse([initial_message("rostro", *face_surface(store.face_tuning()))],
+                            headers={"Cache-Control": "no-store"})
+
+    @endpoints.websocket("/rostro/live")
+    async def live_face(websocket: WebSocket):
+        await project(websocket, local_request, "rostro", lambda: face_surface(store.face_tuning()), .1)
+
+    @endpoints.get("/rostro/events")
+    async def face_events():
+        return event_stream("rostro", lambda: face_surface(store.face_tuning()), .1)
+
+    @endpoints.post("/rostro/actions")
+    def tune_face(envelope: FaceEnvelope):
+        action = envelope.action
+        context = action.context
+        if action.sourceComponentId == "reset_tuning" and context.fundamentalHz != FACE_HOME_HZ:
+            raise ValueError("El restablecimiento usa la afinación de referencia.")
+        try:
+            tuning = store.set_face_tuning(SetFaceFundamental(
+                session_id=context.sessionId, revision=context.revision,
+                fundamental_hz=context.fundamentalHz))
+        except RevisionConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return initial_message("rostro", *face_surface(tuning))
+
     @endpoints.post("/weaver/actions")
     def perform_action(envelope: ActionEnvelope):
         try:
@@ -496,4 +513,5 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
         return update_messages(snapshot())
 
     native.include_router(endpoints, prefix="/api/a2ui")
+    native.include_router(spatializer_router(spatializer, local_request, spatializer_write))
     return native

@@ -142,6 +142,12 @@ const server=http.createServer(async(req,res)=>{
    const body=await rawBody(req),h=host(body.host);if(!h)return json(res,404,{error:'Equipo no configurado para este panel.'});
    if(pending.has(h.id))return json(res,409,{error:'Este equipo está respondiendo a otra solicitud.'});
    const request=u.pathname==='/api/start'?{op:'start',service:body.service,id:body.id}:{op:'configure',profile:body.profile};
+   if(request.op==='start'&&body.projection!==undefined){
+    if(body.projection!=='spatializer'||request.service!=='audio'||
+       !Array.isArray(h.projectionSurfaces)||!h.projectionSurfaces.includes('spatializer'))
+     return json(res,403,{error:'Este equipo no tiene habilitada la proyección de Spatializer.'});
+    request.projection='spatializer';
+   }
    const action=invoke(h,request);pending.set(h.id,action);
    try{return json(res,202,{id:h.id,...await action});}finally{pending.delete(h.id)}
   }

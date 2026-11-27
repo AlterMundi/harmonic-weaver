@@ -19,12 +19,17 @@ PROJECTION_SURFACES = frozenset({'weaver', 'rostro', 'spatializer'})
 PROJECTION_LIMIT = 120 * 1024
 
 
+def projection_connection(surface, timeout):
+    port = 5051 if surface == 'spatializer' else SERVICES['body'][0]
+    return HTTPConnection('127.0.0.1', port, timeout=timeout)
+
+
 def stream_projection(request):
     surface = request.get('service')
     if (set(request) != {'op', 'service'} or not isinstance(surface, str)
             or surface not in PROJECTION_SURFACES):
         raise ValueError('Superficie del laboratorio no admitida')
-    connection = HTTPConnection('127.0.0.1', SERVICES['body'][0], timeout=12)
+    connection = projection_connection(surface, 12)
     try:
         connection.request('GET', f'/api/a2ui/{surface}/events')
         response = connection.getresponse()
@@ -63,7 +68,7 @@ def project(request):
         body = json.dumps(envelope, allow_nan=False).encode()
         if len(body) > 15 * 1024:
             raise ValueError('Acción del laboratorio demasiado grande')
-    connection = HTTPConnection('127.0.0.1', SERVICES['body'][0], timeout=6)
+    connection = projection_connection(surface, 6)
     try:
         connection.request('POST' if write else 'GET', path, body,
                            {'Content-Type': 'application/json'} if write else {})
@@ -95,7 +100,10 @@ def snapshot(module=None):
         installed=(panel/'run-panel.sh').is_file() if name=='guitar' else (HOME/'Projects/harmonic-weaver/scripts/start-laboratory.sh').is_file()
         if name=='audio':installed=installed and (HOME/'Projects/beacon-spatial/start-beacon.sh').is_file()
         ready=module.ready() if name=='guitar' else module.component_ready(port,'Spatializer' if name=='audio' else 'Weaver')
-        rows.append(dict(id=name,label=label,enabled=enabled[name],installed=installed,status='ready' if ready else 'stopped' if installed else 'unavailable',url=f'http://localhost:{port}/' if ready else None))
+        row=dict(id=name,label=label,enabled=enabled[name],installed=installed,status='ready' if ready else 'stopped' if installed else 'unavailable',url=f'http://localhost:{port}/' if ready else None)
+        if name=='audio':
+            row['projectionReady']=ready and getattr(module,'spatializer_projection_ready',lambda:False)()
+        rows.append(row)
     profile=HOME/'.config/harmonic-lab/launch.json'
     config=json.loads(profile.read_text()) if profile.is_file() else {'services':enabled,'environment':{}}
     job=None
@@ -105,7 +113,7 @@ def snapshot(module=None):
         job=dict(job,phase='failed',message='El inicio no terminó dentro del tiempo previsto.')
     return dict(services=rows,profile=config,job=job)
 
-def worker(ident,names):
+def worker(ident,names,projection=None):
     STATE.mkdir(parents=True,exist_ok=True)
     with (STATE/'worker.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
@@ -115,7 +123,10 @@ def worker(ident,names):
         for name in names:
             try:
                 if not enabled[name]:result={'status':'not-selected'}
-                else:result={'status':m.ensure_panel(panel) if name=='guitar' else m.ensure_component(name)}
+                else:
+                    result={'status':m.ensure_panel(panel) if name=='guitar' else m.ensure_component(name)}
+                    if projection=='spatializer':
+                        result['projection']=m.ensure_spatializer_projection()
             except Exception as exc:result={'status':'failed','message':str(exc)[:300]}
             job['results'][name]=result;atomic(STATE/'job.json',job)
         job.update(phase='finished',finished=time.time());atomic(STATE/'job.json',job)
@@ -126,7 +137,10 @@ def dispatch(request):
     op=request.get('op')
     if op in ('projection-read', 'projection-action'):
         return project(request)
-    if set(request)-{'op','service','id','profile'}:raise ValueError('Solicitud inválida')
+    if set(request)-{'op','service','id','profile','projection'}:raise ValueError('Solicitud inválida')
+    if 'projection' in request and (op!='start' or request.get('service')!='audio'
+                                    or request['projection']!='spatializer'):
+        raise ValueError('Proyección de inicio no admitida')
     if op=='status':return snapshot()
     if op=='configure':
         profile=request.get('profile')
@@ -143,6 +157,7 @@ def dispatch(request):
     name=request.get('service');ident=request.get('id')
     if name not in (*SERVICES,'all') or not isinstance(ident,str) or not 1<=len(ident)<=64 or not all(c.isalnum() or c in '-_' for c in ident):raise ValueError('Inicio inválido')
     names=list(SERVICES) if name=='all' else [name]
+    projection=request.get('projection')
     with (STATE/'request.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         ledger_path=STATE/'requests.json'
@@ -150,7 +165,7 @@ def dispatch(request):
         except (OSError,ValueError):ledger=[]
         previous=next((item for item in ledger if item['id']==ident),None)
         if previous:
-            if previous['services']!=names:raise ValueError('Identificador reutilizado con otros instrumentos')
+            if previous['services']!=names or previous.get('projection')!=projection:raise ValueError('Identificador reutilizado con otros instrumentos')
             return snapshot()
         old=None
         try:old=json.loads((STATE/'job.json').read_text())
@@ -159,16 +174,18 @@ def dispatch(request):
         if old and old.get('phase') in ('queued','starting') and time.time()-old.get('started',0)<300:
             return snapshot()
         atomic(STATE/'job.json',dict(id=ident,phase='queued',services=names,results={},started=time.time()))
-        ledger.append(dict(id=ident,services=names));atomic(ledger_path,ledger[-32:])
-        subprocess.Popen([sys.executable,str(Path(__file__).resolve()),'--worker',ident,*names],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+        ledger.append(dict(id=ident,services=names,projection=projection));atomic(ledger_path,ledger[-32:])
+        command=[sys.executable,str(Path(__file__).resolve()),'--worker',ident,*names]
+        if projection:command+=['--projection',projection]
+        subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
     return snapshot()
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('--worker',nargs='+');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--worker',nargs='+');parser.add_argument('--projection',choices=['spatializer']);args=parser.parse_args()
     if args.worker:
         ident,*names=args.worker
-        if not names or any(n not in SERVICES for n in names):raise SystemExit(2)
-        worker(ident,names)
+        if not names or any(n not in SERVICES for n in names) or (args.projection and names!=['audio']):raise SystemExit(2)
+        worker(ident,names,args.projection)
     else:
         try:
             raw=sys.stdin.buffer.read(16385)

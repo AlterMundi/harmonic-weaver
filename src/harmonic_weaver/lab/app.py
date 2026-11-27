@@ -5,7 +5,6 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Query, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -15,7 +14,7 @@ from pydantic import Field
 
 from .contracts import Contract, Number, PERSISTED_CONTRACTS, PerceptionSettings, Preset
 from .store import RevisionConflict, SessionStore
-from .a2ui import router as a2ui_router
+from .a2ui import local_request as _local_request, router as a2ui_router
 from .controls import Command as ControlCommand, SetFaceFundamental, apply_control, controls_state
 from ..drivers.spatializer import BeaconStateReader
 from .evaluation.pcm import PCMSettings
@@ -319,14 +318,6 @@ class CalibrationRequest(Contract):
 
 class PresetApplyRequest(RevisionRequest):
     calibration_policy: Literal["auto", "saved", "current"] = "auto"
-
-
-def _local_request(headers):
-    host = headers.get("host", "")
-    if urlsplit(f"http://{host}").hostname not in {"localhost", "127.0.0.1", "::1"}:
-        return False
-    origin = headers.get("origin")
-    return origin is None or origin in {f"http://{host}", f"https://{host}"}
 
 
 def create_app(data_dir: Path, *, store: SessionStore | None = None, runtime=None,

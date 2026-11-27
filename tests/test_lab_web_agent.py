@@ -33,6 +33,18 @@ class AgentTests(unittest.TestCase):
             for profile in ({'environment':{'PATH':'/arbitrary'}},{'services':{'shell':True}},{'command':'id'},{'environment':{'HARMONIC_SHAPER_DEVICE':'a\nb'}}):
                 with self.assertRaises(ValueError):a.dispatch({'op':'configure','profile':profile})
 
+    def test_spatializer_projection_reuses_audio_without_other_services(self):
+        ensure = unittest.mock.Mock(return_value='reused')
+        project = unittest.mock.Mock(return_value='started')
+        module = types.SimpleNamespace(configuration=lambda _:dict(guitar=True,audio=True,body=True),
+                                       ensure_component=ensure,ensure_spatializer_projection=project)
+        with tempfile.TemporaryDirectory() as td,patch.object(a,'STATE',Path(td)),patch.object(a,'launcher',return_value=module):
+            a.worker('request',['audio'],'spatializer')
+            job=json.loads((Path(td)/'job.json').read_text())
+            ensure.assert_called_once_with('audio')
+            project.assert_called_once_with()
+            self.assertEqual(job['results'],{'audio':{'status':'reused','projection':'started'}})
+
     def test_projection_rejects_other_routes_and_surfaces(self):
         with tempfile.TemporaryDirectory() as td, patch.object(a, 'STATE', Path(td)), patch.object(a, 'HTTPConnection') as connect:
             for request in (

@@ -4,8 +4,12 @@ const labels={guitar:'Guitarra',audio:'Spatializer',body:'Weaver · HarMoCAP · 
 const params=new URLSearchParams(location.search);
 const requestedService=params.get('service');
 const stationService=Object.hasOwn(labels,requestedService)?requestedService:null;
-const projectedSurface=params.get('projection')==='weaver'&&stationService==='body'?'weaver':null;
+const surfaceByService={body:'weaver',audio:'spatializer'};
+const projectedSurface=params.get('projection')===surfaceByService[stationService]?params.get('projection'):null;
 const inProgress=job=>['queued','starting'].includes(job?.phase);
+const projectionSelected=h=>projectedSurface&&h?.projectionSurfaces?.includes(projectedSurface);
+const readyForStation=(h,s)=>s?.status==='ready'&&
+  (projectedSurface!=='spatializer'||!projectionSelected(h)||s.projectionReady===true);
 let stationOpened=false,refreshing=false;
 if(stationService){
  $('start-all').hidden=true;
@@ -19,7 +23,7 @@ function stationFailed(h){
 }
 function showStationState(h,s){
  if(!h?.online)return;
- if(s?.status==='ready'){notice(labels[stationService]+' está listo.');return;}
+ if(readyForStation(h,s)){notice(labels[stationService]+' está listo.');return;}
  if(!s?.installed){notice('Este instrumento no está instalado en '+h.label+'.');return;}
  if(!s.enabled){notice('Este instrumento está desactivado en '+h.label+'.');return;}
  if(inProgress(h.job)){
@@ -46,6 +50,10 @@ function render(){
   const info=document.createElement('p');info.textContent=({guitar:'Control del mecanismo y ajustes guardados.',audio:'Entrada de guitarra, bandas y espacio sonoro.',body:'Captura corporal, ruteos y síntesis. La cámara se activa desde su interfaz.'})[s.id];card.append(info);
   const result=h.job?.results?.[s.id];if(!stationService&&result?.status==='failed'){const error=document.createElement('p');error.textContent=result.message;card.append(error);}
   const controls=document.createElement('div');controls.className='controls';const start=document.createElement('button');start.textContent=stationService&&stationFailed(h)?'Reintentar':'Iniciar';start.disabled=pending||(stationService&&inProgress(h.job))||starting||s.status==='ready'||!s.enabled||!s.installed;start.onclick=()=>begin(s.id);controls.append(start);
+  if(stationService&&s.status==='ready'&&!readyForStation(h,s)){
+   if(!stationFailed(h))start.textContent='Preparar controles';
+   start.disabled=pending||inProgress(h.job)||!s.enabled||!s.installed;
+  }
   const open=document.createElement('a');open.textContent='Abrir interfaz';open.target='_blank';open.rel='noopener';
   if(s.status==='ready'&&s.url)open.href=s.url;else{open.className='disabled';open.setAttribute('aria-disabled','true');}controls.append(open);card.append(controls);$('services').append(card);
  }
@@ -74,13 +82,12 @@ async function refresh(){
    const h=selected(),s=h?.services.find(entry=>entry.id===stationService);
    if(!h)notice(data.hosts.length?'Elegí el equipo donde querés usar este instrumento.':'Esta mesa todavía no tiene un equipo configurado.');
    showStationState(h,s);
-   if(projectedSurface&&parent!==window&&h?.online&&s?.status==='ready'&&
-      h.projectionSurfaces?.includes(projectedSurface)){
+   if(projectedSurface&&parent!==window&&h?.online&&readyForStation(h,s)&&projectionSelected(h)){
     parent.postMessage({type:'harmonic-lab-ready',surface:projectedSurface,host:h.id,csrf},location.origin);
    }
    if(!stationOpened&&h){
     stationOpened=true;
-    autoStart=Boolean(h.online&&s?.enabled&&s.installed&&s.status==='stopped'&&!inProgress(h.job));
+    autoStart=Boolean(h.online&&s?.enabled&&s.installed&&!readyForStation(h,s)&&!inProgress(h.job));
    }
   }
  }catch(e){notice(e.message);$('start-all').disabled=true;}
@@ -88,7 +95,11 @@ async function refresh(){
  if(autoStart)void begin(stationService);
 }
 async function post(url,body){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Lab-CSRF':csrf},body:JSON.stringify(body)});const result=await r.json();if(!r.ok)throw Error(result.error);return result;}
-async function begin(service){pending=true;render();notice('Solicitando inicio…');try{await post('api/start',{host:chosen,service,id:crypto.randomUUID()});notice(stationService?'Preparando '+labels[stationService]+'…':'Inicio solicitado. El estado se actualizará cuando cada interfaz esté lista.');await refresh();}catch(e){notice(stationService?'No se pudo confirmar el inicio. Consultá el estado antes de volver a intentar.':e.message+' No se repitió la acción.');}finally{pending=false;render();}}
+async function begin(service){pending=true;render();notice('Solicitando inicio…');try{
+ const request={host:chosen,service,id:crypto.randomUUID()};
+ if(service==='audio'&&projectedSurface==='spatializer'&&projectionSelected(selected()))request.projection=projectedSurface;
+ await post('api/start',request);notice(stationService?'Preparando '+labels[stationService]+'…':'Inicio solicitado. El estado se actualizará cuando cada interfaz esté lista.');await refresh();
+ }catch(e){notice(stationService?'No se pudo confirmar el inicio. Consultá el estado antes de volver a intentar.':e.message+' No se repitió la acción.');}finally{pending=false;render();}}
 $('start-all').onclick=()=>begin('all');$('refresh').onclick=refresh;
 $('host').onchange=()=>{
  chosen=$('host').value;editing=false;notice('');render();

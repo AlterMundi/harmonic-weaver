@@ -116,9 +116,10 @@ receivers must keep them within that already authorized audience.
   Lab's action result or its conflict status; the transport never retries
   a write.
 
-The same contract recognizes the existing `rostro` and `spatializer`
-surfaces when selected. The restricted agent contacts only the fixed
-loopback Weaver endpoint for these operations. It cannot forward arbitrary
+The same contract recognizes `rostro` and `spatializer` when selected.
+Weaver and Rostro use port 8765. Spatializer uses the loopback projection on
+port 5051 and the existing OSC engine independently of Weaver or Shaper.
+The restricted agent contacts only these fixed endpoints. It cannot forward arbitrary
 requests or choose a port, and checks that each action targets the selected
 surface. The Lab remains responsible for validating the command and checking
 its current session or engine revision. Concurrent snapshot reads of the same
@@ -126,12 +127,24 @@ surface share one request and a one-second cache. An action invalidates that
 surface's cache. Reading a surface never starts a service.
 
 The Weaver station opts into the panel handoff with
-`?service=body&projection=weaver`. Only after observing a selected,
+`?service=body&projection=weaver`. Spatializer uses
+`?service=audio&projection=spatializer`. Only after observing a selected,
 projection-enabled receiver ready, the framed panel sends its same-origin
 parent `harmonic-lab-ready` with the selected host and existing CSRF value.
 The parent verifies the frame and origin, then opens the live surface. When
 the operator changes host before the handoff finishes, the panel sends
 `harmonic-lab-host-changed` so the parent discards the old attempt.
+
+For an authorized Spatializer station the panel requests `service: "audio"`
+with `projection: "spatializer"`. The receiving job starts or reuses
+the existing audio component and then starts or reuses the projection
+through its own eight-hour launcher session and bounded log. Its readiness
+requires the authoritative OSC state, even if the older Spatializer web
+interface was already up. This launch leaves the guitar controller and
+the body laboratory untouched. When the existing audio profile has no
+compatible input or output, the station reports the failure and offers a
+manual retry. Starting the projection does not select a signal source or
+activate recording.
 
 Close the event stream when the visitor leaves the station. The gateway
 releases the corresponding SSH process when its HTTP client disconnects.
