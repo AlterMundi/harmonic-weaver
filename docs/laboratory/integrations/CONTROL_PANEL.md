@@ -559,6 +559,30 @@ devices were left as observed.
 
 ## A2UI receiving route
 
+**Abrir aparte** on a Holodeck table opens its selected instrument in
+the protected web panel. Once the selected workstation confirms readiness,
+the panel renders the instrument's A2UI document in place using the same
+catalog renderer as the operator view. It uses the same event stream,
+typed actions and receiving revisions as Holodeck. Losing the connection
+disables the controls until a fresh document arrives. Changing the host
+closes the previous subscription and discards its local view.
+
+Guitar status is read-only through this gateway. Its local controller
+link remains available when ready. Rostro's local reader remains the
+entry point for camera use. HarMoCAP observes its existing preview and
+prepared take references without starting capture when the page opens.
+
+Protected Home release `f72eb200c7f4` serves this web client and
+gateway. An isolated Chromium trial used Weaver's actual API and
+restricted agent with a loopback transport substitute. A web master
+gain edit appeared in the native Three.js table. The table restored the
+gain and the web reflected the confirmed value. Shaper, Rostro and
+HarMoCAP rendered their actual A2UI documents, the operator view still
+opened, and the Guitar fixture exposed status without device actions.
+The receiving check matched the three served assets and found that
+anonymous instrument requests still return 401. Legion was offline.
+The preceding package `afb734800db8` remains the rollback.
+
 For an authorized receiver running the Lab A2UI branch, the Home host entry
 can select supported surfaces through `projectionSurfaces`, for example
 `["weaver"]`. An absent or empty selection leaves the old panel behavior and
