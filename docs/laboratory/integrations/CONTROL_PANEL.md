@@ -151,6 +151,26 @@ profile and A2UI suite passed 69 tests, including Shaper's PCM contract with
 synthetic input. Installation of the two profile changes remains pending on
 Legion's established route.
 
+## Interrupted HarMoCAP takes
+
+The qualified source offers **Recuperar** beside a failed or interrupted
+take with a confirmed Shaper recording identity. The action is scoped to the
+current Lab session, take and observed recovery revision. It calls the
+existing collector and Shaper recovery contract. Repeated or stale actions
+receive a conflict. The room and web render progress, unconfirmed recovery
+and the partial result from the collector, including a failure to persist it.
+The original take keeps its interrupted status. No path or raw driver error
+is projected.
+
+In Chromium, the native Three.js table sent one recovery action through the
+local gateway and fixed agent. A separate web A2UI client received the
+partial result. The disposable test used a synthetic Shaper receipt for 256
+samples and preserved one valid observation from a journal with a broken
+tail. Tests also checked durable recovery, stale and repeated actions and the
+original artifact hashes. Legion remains unreachable on the established
+route. Recovery from a physical take and A2UI export of recovered prefixes
+remain open.
+
 ## Existing services, one receiving writer
 
 The Home HTTP service uses its existing deployment capability and access checks;

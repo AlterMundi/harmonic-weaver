@@ -1,8 +1,10 @@
 """Explicit audio/journal capture with separately opted-in processed camera previews."""
 from collections import deque
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import threading
 import time
 from uuid import uuid4
@@ -14,6 +16,7 @@ from .cache import atomic_json, sha256_file
 from .store import RevisionConflict
 
 _UNSPECIFIED_CAPTURE = object()
+_RETRYABLE_RECOVERY = {"idle", "failed", "unconfirmed", "interrupted"}
 
 
 def capture_availability(state):
@@ -259,10 +262,35 @@ class CaptureSession:
                     "max_seconds": job["settings"]["max_seconds"],
                     "availability": availability}
 
-    def recover(self, ident):
+    @staticmethod
+    def _recovery_state(job):
+        recovery = job.get("recovery") or {}
+        status = recovery.get("status", "idle")
+        revision = sha256(json.dumps([
+            job["id"], status, recovery.get("request_id"), recovery.get("shaper_recovery_job_id"),
+        ]).encode()).hexdigest()
+        journal = recovery.get("journal") or {}
+        files = journal.get("files") or {}
+        return {
+            "status": status,
+            "revision": revision,
+            "durable": not recovery.get("persistence_error"),
+            "journal_ready": journal.get("status") == "partial" and all(
+                (files.get(name) or {}).get("output_sha256") for name in ("events.jsonl", "timeline.jsonl")
+            ),
+        }
+
+    def recover(self, ident, *, expected_revision=None):
         with self.lock:
-            if self.recovery_thread and self.recovery_thread.is_alive(): raise ValueError('Ya hay una recuperación activa')
             job=self.jobs.get(ident)
+            if expected_revision is not None:
+                recovery = self._recovery_state(job) if job is not None else None
+                if (recovery is None or recovery["revision"] != expected_revision
+                        or recovery["status"] not in _RETRYABLE_RECOVERY
+                        or self.thread and self.thread.is_alive()
+                        or self.recovery_thread and self.recovery_thread.is_alive()):
+                    raise RevisionConflict("Cambió el estado de recuperación de la toma.")
+            if self.recovery_thread and self.recovery_thread.is_alive(): raise ValueError('Ya hay una recuperación activa')
             if self.thread and self.thread.is_alive() and self.job and self.job['id']==ident:
                 raise ValueError('La captura todavía está cerrando')
             if not job or job['status'] not in ('failed','interrupted'): raise ValueError('Elegí una captura fallida o interrumpida')
@@ -270,7 +298,8 @@ class CaptureSession:
             if not driver_id: raise ValueError('No hay identidad confirmada de la captura Shaper')
             previous=job.get('recovery') or {}
             recovery_id=(previous.get('shaper_recovery_job_id') if previous.get('status') in ('recovering','unconfirmed','interrupted') else None) or uuid4().hex
-            self.recovery_job={'status':'recovering','capture_id':ident,'shaper_recovery_job_id':recovery_id}
+            self.recovery_job={'status':'recovering','capture_id':ident,'shaper_recovery_job_id':recovery_id,
+                               'request_id':uuid4().hex}
             def persist():
                 snapshot=self.recovery_snapshot()
                 atomic_json(Path(job['directory'])/'recovery.json',snapshot)
@@ -331,6 +360,7 @@ class CaptureSession:
     def recent_takes(self):
         with self.lock:
             takes = []
+            busy = bool(self.thread and self.thread.is_alive() or self.recovery_thread and self.recovery_thread.is_alive())
             for ident in self.recent:
                 job = self.jobs[ident]
                 source = {"camera": "Cámara", "video": "Video"}.get(take_source(job), "Sesión")
@@ -344,6 +374,11 @@ class CaptureSession:
                               "status": status, "has_video": video,
                               "can_export": status == "complete" and video
                                   and (job.get("shaper") or {}).get("status") == "complete"})
+                if status in {"failed", "interrupted"} and (job.get("shaper") or {}).get("id"):
+                    recovery = self._recovery_state(job)
+                    recovery["available"] = (not busy and recovery["status"] in _RETRYABLE_RECOVERY
+                                             and re.fullmatch(r"[a-f0-9]{32}", ident) is not None)
+                    takes[-1]["recovery"] = recovery
             return takes
 
     def list(self):

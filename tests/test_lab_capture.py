@@ -277,6 +277,85 @@ def test_recovery_requires_interrupted_known_capture_and_preserves_raw_manifest(
     store.close()
 
 
+def test_harmocap_recovers_only_the_observed_take_and_projects_partial_result(tmp_path):
+    from contextlib import closing
+    from time import monotonic, sleep
+    from fastapi.testclient import TestClient
+    from harmonic_weaver.lab.app import create_app
+    from harmonic_weaver.lab.routing import PreparedRoutes
+    from harmonic_weaver.lab.runtime import LaboratoryRuntime
+
+    ident = "a" * 32
+    folder = tmp_path / "captures" / ident
+    folder.mkdir(parents=True)
+    manifest = folder / "manifest.json"
+    atomic_json(manifest, {"id": ident, "status": "interrupted", "directory": str(folder),
+                           "shaper": {"id": "known"}})
+    (folder / "events.jsonl").write_text('{"sequence":1,"event":{}}\n')
+    (folder / "timeline.jsonl").write_text('{"sampled_monotonic_s":10,"state":{}}\n{"incomplete":')
+    raw_hashes = [sha256_file(folder / name) for name in ("manifest.json", "events.jsonl", "timeline.jsonl")]
+    requests = []
+    entered, release = threading.Event(), threading.Event()
+
+    def handle(request):
+        if request.method == "GET":
+            return httpx.Response(404)
+        requests.append(request.url.path)
+        entered.set()
+        assert release.wait(5)
+        return httpx.Response(200, json={"status": "recovered", "capture_id": "known",
+                                        "directory": "/synthetic/private", "recovered_samples": 256})
+
+    with closing(SessionStore(tmp_path, prepare=PreparedRoutes)) as store:
+        audio = SimpleNamespace(close=lambda: None, snapshot=lambda: {"shaper": {"audio_disabled": True}})
+        runtime = LaboratoryRuntime(store, camera=SimpleNamespace(close=lambda: None), audio=audio)
+        runtime.start = lambda: None
+        app = create_app(tmp_path, store=store, runtime=runtime,
+                         capture_client_factory=lambda: httpx.Client(base_url="http://synthetic",
+                                                                      transport=httpx.MockTransport(handle)))
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            def projection():
+                response = client.get("/api/a2ui/harmocap")
+                assert str(tmp_path) not in response.text and "/synthetic/private" not in response.text
+                return response.json()[0]["createSurface"]
+
+            view = projection()
+            revision = view["dataModel"]["takeRecovery"][ident]
+            component = f"recover_take_{ident}"
+            assert any(c["id"] == component for c in view["components"])
+            action = {"name": "recoverTake", "sourceComponentId": component, "surfaceId": "harmocap",
+                      "timestamp": "2026-11-27T00:00:00Z", "context": {"sessionId": store.state.session_id,
+                      "takeId": ident, "recoveryRevision": revision}}
+
+            def send(message):
+                return client.post("/api/a2ui/harmocap/actions", json={"version": "1.0", "action": message})
+
+            assert send({**action, "context": {**action["context"], "recoveryRevision": "0" * 64}}).status_code == 409
+            assert not requests
+            try:
+                assert send(action).status_code == 200
+                assert entered.wait(2)
+                assert any(c.get("text") == "Recuperando la toma…" for c in projection()["components"])
+                assert send(action).status_code == 409
+            finally:
+                release.set()
+
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                if any(c.get("text") == "Audio y bitácora recuperados parcialmente" for c in projection()["components"]):
+                    break
+                sleep(.02)
+            else:
+                pytest.fail("The recovered prefix did not appear in the projection")
+            assert send(action).status_code == 409
+            assert requests == ["/api/audio/capture/recover"]
+            inventory = client.get("/api/captures").json()["jobs"][0]
+            assert inventory["status"] == "interrupted"
+            assert inventory["recovery"]["result"]["recovered_samples"] == 256
+            assert inventory["recovery"]["journal"]["files"]["timeline.jsonl"]["rows"] == 1
+            assert [sha256_file(folder / name) for name in ("manifest.json", "events.jsonl", "timeline.jsonl")] == raw_hashes
+
+
 def test_camera_pixels_require_opt_in_and_collector_records_refs(tmp_path):
     import base64
     driver=Driver();store,capture=collector(tmp_path,driver)

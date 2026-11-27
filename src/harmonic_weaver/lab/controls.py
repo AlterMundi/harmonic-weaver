@@ -199,6 +199,12 @@ class StopCapture(SessionTarget):
     capture_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
+class RecoverTake(SessionTarget):
+    action: Literal["recoverTake"] = "recoverTake"
+    take_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    recovery_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class PrepareTakePreview(SessionTarget):
     action: Literal["prepareTakePreview"] = "prepareTakePreview"
     take_id: str = Field(pattern=r"^[a-f0-9]{32}$")
@@ -243,7 +249,7 @@ class MarkPerformance(SessionTarget):
 Command = Annotated[SetMaster | SetVoiceGain | SetVoiceSwitch | SetOutputGain | SetShaperOutput | SetPerformanceControl | ApplyMacro | History |
                     SetVideoPlaying | SeekVideo | SelectVideoPerson | CalibrateVideo | SelectTrackedSource | OpenSavedVideo |
                     StartHostCamera | StartIndexedCamera | StopHostCamera | SelectCameraPerson | CalibrateCameraPerson | PrepareInboxVideo | CancelInboxVideo |
-                    StartCapture | StopCapture | PrepareTakePreview | CancelTakeExport | CopyTakeExport | VerifyTakeCopy |
+                    StartCapture | StopCapture | RecoverTake | PrepareTakePreview | CancelTakeExport | CopyTakeExport | VerifyTakeCopy |
                     ApplySavedPreset | ReplaceSavedPreset | SavePresetCopy | MarkPerformance,
                     Field(discriminator="action")]
 
@@ -363,6 +369,10 @@ def apply_control(store: SessionStore, command: Command, runtime=None, *, host_c
             return capture.start(settings,
                                  source_revision=command.source_revision, expected_capture_id=command.previous_capture_id)
         return capture.stop(expected_capture_id=command.capture_id)
+    if isinstance(command, RecoverTake):
+        if capture is None:
+            raise ValueError("No hay un servicio de recuperación disponible.")
+        return capture.recover(command.take_id, expected_revision=command.recovery_revision)
     if isinstance(command, (StartHostCamera, StartIndexedCamera, StopHostCamera)):
         if host_camera is None:
             raise ValueError("Los controles de cámara del laboratorio no están disponibles.")

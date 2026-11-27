@@ -12,7 +12,7 @@ from .media import INBOX_FILE_LIMIT
 from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain, SetShaperOutput,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StartIndexedCamera, StopHostCamera,
-    SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, PrepareTakePreview, CancelTakeExport,
+    SelectCameraPerson, CalibrateCameraPerson, StartCapture, StopCapture, RecoverTake, PrepareTakePreview, CancelTakeExport,
     CaptureProfileEdition,
     CopyTakeExport, VerifyTakeCopy,
     ApplySavedPreset, ReplaceSavedPreset, SavePresetCopy, ApplyMacro, SetPerformanceControl, MarkPerformance, MarkObservation,
@@ -25,7 +25,7 @@ PRESET_FILE_LIMIT = 256 * 1024
 ControlSurface = Literal["weaver", "shaper", "harmocap"]
 SHAPER_ACTIONS = {"setOutputGain", "setVoiceGain", "setVoiceSwitch", "setShaperOutput"}
 TRACKING_ACTIONS = {"calibrateVideo", "selectTrackedSource", "startHostCamera", "startIndexedCamera", "stopHostCamera",
-                    "startCapture", "stopCapture",
+                    "startCapture", "stopCapture", "recoverTake",
                     "prepareTakePreview", "cancelTakeExport", "copyTakeExport", "verifyTakeCopy",
                     "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo"}
 HARMOCAP_ACTIONS = {"setVideoPlaying", "seekVideo", "selectVideoPerson", "selectCameraPerson",
@@ -177,6 +177,12 @@ class StopCaptureContext(Contract):
     captureId: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
+class RecoverTakeContext(Contract):
+    sessionId: str = Field(min_length=1, max_length=128)
+    takeId: str = Field(pattern=r"^[a-f0-9]{32}$")
+    recoveryRevision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class PrepareTakeContext(Contract):
     sessionId: str = Field(min_length=1, max_length=128)
     selectedTake: list[str] = Field(min_length=1, max_length=1)
@@ -202,7 +208,7 @@ class Action(Contract):
     name: Literal["setMaster", "setVoiceGain", "setVoiceSwitch", "setOutputGain", "undo", "redo",
                   "setVideoPlaying", "seekVideo", "selectVideoPerson", "calibrateVideo", "selectTrackedSource",
                   "startHostCamera", "startIndexedCamera", "stopHostCamera", "selectCameraPerson", "calibrateCameraPerson",
-                  "startCapture", "stopCapture", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
+                  "startCapture", "stopCapture", "recoverTake", "prepareTakePreview", "cancelTakeExport", "openSavedVideo", "prepareInboxVideo", "cancelInboxVideo",
                   "copyTakeExport", "verifyTakeCopy", "applySavedPreset", "replaceSavedPreset", "savePresetCopy",
                   "setPerformanceControl", "applyMacro", "markPerformance", "setShaperOutput"]
     surfaceId: ControlSurface
@@ -211,7 +217,7 @@ class Action(Contract):
     context: (ActionContext | ApplyPresetContext | SelectedPresetContext | CopyPresetContext | PerformanceContext | MacroContext | MarkPerformanceContext | ShaperOutputContext |
               VideoContext | SeekContext | PersonContext | CalibrationContext |
               TrackedSourceContext | StartCameraContext | StartIndexedCameraContext | SelectCameraContext | CalibrateCameraContext |
-              StartCaptureContext | StopCaptureContext | PrepareTakeContext | CopyExportContext | VerifyCopyContext | CancelExportContext |
+              StartCaptureContext | StopCaptureContext | RecoverTakeContext | PrepareTakeContext | CopyExportContext | VerifyCopyContext | CancelExportContext |
               SavedVideoContext | InboxVideoContext | CancelInboxContext | SourceContext)
     userMessage: str | None = None
     catalogId: str | None = None
@@ -516,6 +522,8 @@ def capture_controls(capture):
 
 TAKE_STATUS = {"starting": "Preparando", "recording": "En curso", "stopping": "Guardando",
                "failed": "Incompleta", "interrupted": "Interrumpida"}
+RECOVERY_STATUS = {"recovering": "Recuperando la toma…", "interrupted": "Recuperación interrumpida",
+                   "failed": "No se pudo recuperar la toma", "unconfirmed": "Recuperación sin confirmar"}
 EXPORT_STATUS = {"rendering": "Preparando el video…", "cancelling": "Cancelando la preparación…",
                  "complete": "Video MP4 listo.",
                  "mkv_ready": "El archivo MKV está listo.",
@@ -541,6 +549,26 @@ def take_controls(takes, export, recording, profiles=()):
         component_id = f"take_{index}"
         children.append(component_id)
         section.append({"id": component_id, "component": "Text", "text": f"{label} · {status}"})
+        if recovery := take.get("recovery"):
+            recovery_status = RECOVERY_STATUS.get(recovery["status"])
+            if recovery["status"] == "recovered":
+                recovery_status = ("Audio y bitácora recuperados parcialmente" if recovery["journal_ready"]
+                                   else "Audio recuperado parcialmente · bitácora sin recuperar")
+            if not recovery["durable"]:
+                recovery_status = "El resultado de la recuperación no pudo guardarse"
+            if recovery_status:
+                component = f"take_recovery_{take['id']}"
+                children.append(component)
+                section.append({"id": component, "component": "Text", "text": recovery_status})
+            if recovery["available"]:
+                ident = take["id"]
+                data.setdefault("takeRecovery", {})[ident] = recovery["revision"]
+                component = f"recover_take_{ident}"
+                children.append(component)
+                action_label = "Recuperar" if recovery["status"] == "idle" else "Reintentar recuperación"
+                section.extend(button(component, f"{action_label} · {label}", "recoverTake", revision=False,
+                                      sessionId=path("sessionId"), takeId=ident,
+                                      recoveryRevision=path(f"takeRecovery/{ident}")))
     if not takes:
         children.append("no_takes")
         section.append({"id": "no_takes", "component": "Text", "text": "Todavía no hay tomas en este equipo."})
@@ -1033,6 +1061,8 @@ def domain_command(action: Action):
         if (action.name, action.sourceComponentId) != ("stopCapture", "stop_capture"):
             raise ValueError("El control no corresponde a esta grabación.")
         return StopCapture(**target, capture_id=context.captureId)
+    if isinstance(context, RecoverTakeContext) and pair == ("recoverTake", f"recover_take_{context.takeId}"):
+        return RecoverTake(**target, take_id=context.takeId, recovery_revision=context.recoveryRevision)
     if isinstance(context, TrackedSourceContext):
         if (action.name, action.sourceComponentId) != ("selectTrackedSource", "apply_source"):
             raise ValueError("El control no corresponde a la fuente de video.")
