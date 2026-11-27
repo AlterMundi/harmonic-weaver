@@ -191,8 +191,9 @@ Its tracked launch and desktop changes include the `view=instrumento`
 entry and recovery of the operator's PipeWire runtime. The candidate
 incorporates both. The installed local launcher also mentions a separate
 headless router on port 8767. Its expected `scripts/router-session.py`
-was absent from that checkout. Resolve the router's maintained entry
-point and actual interface before treating it as a receiving instrument.
+was absent from that checkout. The maintained source is `e04b627`,
+including the finite launcher, Stage factory and authenticated receiver
+panel. Runtime adoption and A2UI coverage of the patchbay remain open.
 
 Close the event stream when the visitor leaves the station. The gateway
 releases the corresponding SSH process when its HTTP client disconnects.
