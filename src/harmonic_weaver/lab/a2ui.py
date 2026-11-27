@@ -1,9 +1,10 @@
 """A2UI 1.0 view of the same revisioned Weaver configuration used by the Lab."""
 import asyncio
+import json
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import AwareDatetime, Field
 
 from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS
@@ -368,6 +369,29 @@ async def project(websocket: WebSocket, local_request, surface_id, read, interva
         reader.cancel()
 
 
+def event_stream(surface_id, read, interval):
+    async def events():
+        previous = await asyncio.to_thread(read)
+        heartbeat = asyncio.get_running_loop().time() + 5
+        yield "data: " + json.dumps([initial_message(surface_id, *previous)]) + "\n\n"
+        while True:
+            await asyncio.sleep(interval)
+            current = await asyncio.to_thread(read)
+            messages = live_changes(surface_id, previous, current)
+            previous = current
+            now = asyncio.get_running_loop().time()
+            if messages:
+                yield "data: " + json.dumps(messages) + "\n\n"
+            elif now >= heartbeat:
+                yield ": keepalive\n\n"
+            else:
+                continue
+            heartbeat = now + 5
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store"})
+
+
 def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None, local_request,
            runtime=None, spatializer_write=False):
     endpoints = APIRouter()
@@ -381,6 +405,10 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
     async def weaver_live(websocket: WebSocket):
         await project(websocket, local_request, SURFACE, lambda: surface(snapshot()), .1)
 
+    @endpoints.get("/weaver/events")
+    async def weaver_events():
+        return event_stream(SURFACE, lambda: surface(snapshot()), .1)
+
     @endpoints.get("/rostro")
     def read_face():
         return JSONResponse([initial_message("rostro", *face_surface(store.face_tuning()))],
@@ -389,6 +417,10 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
     @endpoints.websocket("/rostro/live")
     async def live_face(websocket: WebSocket):
         await project(websocket, local_request, "rostro", lambda: face_surface(store.face_tuning()), .1)
+
+    @endpoints.get("/rostro/events")
+    async def face_events():
+        return event_stream("rostro", lambda: face_surface(store.face_tuning()), .1)
 
     @endpoints.post("/rostro/actions")
     def tune_face(envelope: FaceEnvelope):
@@ -447,6 +479,10 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
     @endpoints.websocket("/spatializer/live")
     async def spatializer_live(websocket: WebSocket):
         await project(websocket, local_request, "spatializer", read_spatializer_surface, 1)
+
+    @endpoints.get("/spatializer/events")
+    async def spatializer_events():
+        return event_stream("spatializer", read_spatializer_surface, 1)
 
     @endpoints.post("/weaver/actions")
     def perform_action(envelope: ActionEnvelope):

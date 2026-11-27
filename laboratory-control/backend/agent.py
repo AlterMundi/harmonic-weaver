@@ -19,6 +19,31 @@ PROJECTION_SURFACES = frozenset({'weaver', 'rostro', 'spatializer'})
 PROJECTION_LIMIT = 120 * 1024
 
 
+def stream_projection(request):
+    surface = request.get('service')
+    if (set(request) != {'op', 'service'} or not isinstance(surface, str)
+            or surface not in PROJECTION_SURFACES):
+        raise ValueError('Superficie del laboratorio no admitida')
+    connection = HTTPConnection('127.0.0.1', SERVICES['body'][0], timeout=12)
+    try:
+        connection.request('GET', f'/api/a2ui/{surface}/events')
+        response = connection.getresponse()
+        if (response.status != 200
+                or response.getheader('Content-Type', '').split(';', 1)[0] != 'text/event-stream'):
+            raise ValueError('La proyección del instrumento no está disponible')
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            line = response.readline(PROJECTION_LIMIT + 1)
+            if not line:
+                return
+            if len(line) > PROJECTION_LIMIT or not line.endswith(b'\n'):
+                raise ValueError('Actualización del instrumento inválida')
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+    finally:
+        connection.close()
+
+
 def project(request):
     operation = request['op']
     surface = request.get('service')
@@ -148,5 +173,9 @@ if __name__=='__main__':
         try:
             raw=sys.stdin.buffer.read(16385)
             if len(raw)>16384:raise ValueError('Solicitud demasiado grande')
-            print(json.dumps({'ok':True,'data':dispatch(json.loads(raw))},ensure_ascii=False))
+            request=json.loads(raw)
+            if isinstance(request,dict) and request.get('op')=='projection-events':
+                stream_projection(request)
+            else:
+                print(json.dumps({'ok':True,'data':dispatch(request)},ensure_ascii=False))
         except Exception as exc:print(json.dumps({'ok':False,'error':str(exc)[:300]},ensure_ascii=False));raise SystemExit(1)

@@ -5,26 +5,78 @@ const assets=fs.existsSync(path.join(root,'index.html'))?root:path.dirname(root)
 const csrf=crypto.randomBytes(24).toString('hex');
 const pending=new Map();
 const projectionReads=new Map();
+const projectionStreams=new Set();
 const projectionSurfaces=new Set(['weaver','rostro','spatializer']);
 function config(){const x=JSON.parse(fs.readFileSync(path.join(state,'control.json'),'utf8'));if(!Array.isArray(x.hosts)||x.hosts.length>8)throw Error('Invalid receiving configuration');return x;}
 function host(id){return config().hosts.find(x=>x.id===id);}
-function invoke(h,request){return new Promise((resolve,reject)=>{
+function connectReceiver(h,request){
  const args=['-T','-i',path.join(state,h.key),'-o','BatchMode=yes','-o','ConnectTimeout=5','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+path.join(state,h.knownHosts),h.user+'@'+h.address,'lab-control-v1'];
- const child=spawn('/usr/bin/ssh',args,{stdio:['pipe','pipe','pipe']});let out='',err='';
+ const child=spawn('/usr/bin/ssh',args,{stdio:['pipe','pipe','ignore']});
+ child.stdin.on('error',()=>{}); // A receiver may exit before consuming the request.
+ child.stdin.end(JSON.stringify(request));
+ return child;
+}
+function invoke(h,request){return new Promise((resolve,reject)=>{
+ const child=connectReceiver(h,request);let out='';
  const timer=setTimeout(()=>{child.kill('SIGTERM');reject(Error('No se pudo confirmar la respuesta del equipo. No se repitió la acción.'));},16000);
  child.stdout.on('data',b=>{out+=b;if(out.length>131072){child.kill();reject(Error('Respuesta inválida del equipo'));}});
- child.stderr.on('data',b=>{err=(err+b).slice(-1024);});
  child.on('error',e=>{clearTimeout(timer);reject(e)});
  child.on('close',code=>{clearTimeout(timer);try{const r=JSON.parse(out);if(!r.ok)throw Error(r.error);resolve(r.data);}catch(e){reject(Error(code?'No se puede conectar con este equipo.':e.message));}});
- child.stdin.end(JSON.stringify(request));
  });}
 function json(res,code,data){res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data));}
 function rawBody(req){return new Promise((resolve,reject)=>{let s='';req.on('data',b=>{s+=b;if(s.length>16384){reject(Error('Solicitud demasiado grande'));req.destroy();}});req.on('end',()=>{try{resolve(JSON.parse(s||'{}'))}catch{reject(Error('Solicitud inválida'))}});});}
 
-async function sendProjection(req,res,u,surface){
+function streamProjection(res,h,surface){
+ const key=JSON.stringify([h.id,surface]);
+ const count=[...projectionStreams].filter(stream=>stream.key===key).length;
+ if(count>=4||projectionStreams.size>=12)
+  return json(res,503,{message:'El laboratorio está atendiendo otras vistas.'});
+ const child=connectReceiver(h,{op:'projection-events',service:surface});
+ const stream={key};
+ projectionStreams.add(stream);
+ let initial=Buffer.alloc(0);
+ const first=setTimeout(()=>child.kill('SIGTERM'),16000);
+ const lease=setTimeout(()=>child.kill('SIGTERM'),310000);
+ res.once('close',()=>child.kill('SIGTERM'));
+ function finish(){
+  clearTimeout(first);
+  clearTimeout(lease);
+  projectionStreams.delete(stream);
+  if(res.destroyed||res.writableEnded)return;
+  if(res.headersSent)res.end();
+  else json(res,503,{message:'La vista del instrumento todavía no está disponible.'});
+ }
+ child.on('error',finish);
+ child.on('close',finish);
+ child.stdout.on('data',chunk=>{
+  if(res.destroyed)return;
+  if(!res.headersSent){
+   initial=Buffer.concat([initial,chunk]);
+   if(initial.length>131072){child.kill('SIGTERM');return;}
+   if(initial.length<7)return;
+   if(!initial.subarray(0,7).equals(Buffer.from('data: ['))){child.kill('SIGTERM');return;}
+   clearTimeout(first);
+   res.writeHead(200,{
+    'Content-Type':'text/event-stream; charset=utf-8',
+    'Cache-Control':'no-store, no-transform',
+    'X-Accel-Buffering':'no',
+    'X-Content-Type-Options':'nosniff',
+   });
+   chunk=initial;
+   initial=null;
+  }
+  if(!res.write(chunk)){
+   child.stdout.pause();
+   res.once('drain',()=>child.stdout.resume());
+  }
+ });
+}
+
+async function sendProjection(req,res,u,surface,kind){
  const h=host(u.searchParams.get('host'));
  if(!h||!Array.isArray(h.projectionSurfaces)||!h.projectionSurfaces.includes(surface))
   return json(res,404,{message:'Esta mesa no tiene ese instrumento disponible.'});
+ if(kind==='/events')return streamProjection(res,h,surface);
  const write=req.method==='POST';
  const op=write?'projection-action':'projection-read';
  const key=JSON.stringify([h.id,surface]);
@@ -73,9 +125,9 @@ const server=http.createServer(async(req,res)=>{
  const u=new URL(req.url,'http://local');
  if(u.pathname==='/health'){res.end('{"ok":true}');return;}
  try{
-  const [,surface,actions]=/^\/api\/a2ui\/([a-z]+)(\/actions)?$/.exec(u.pathname)||[];
-  if(projectionSurfaces.has(surface)&&(actions?req.method==='POST':req.method==='GET')){
-   try{return await sendProjection(req,res,u,surface);}
+  const [,surface,kind]=/^\/api\/a2ui\/([a-z]+)(\/(?:actions|events))?$/.exec(u.pathname)||[];
+  if(projectionSurfaces.has(surface)&&(kind==='/actions'?req.method==='POST':req.method==='GET')){
+   try{return await sendProjection(req,res,u,surface,kind);}
    catch{return json(res,503,{message:'No se pudo confirmar la respuesta del instrumento.'});}
   }
   if(req.method==='GET'&&u.pathname==='/api/status'){

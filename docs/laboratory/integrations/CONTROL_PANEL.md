@@ -107,6 +107,10 @@ relies on its enclosing Home audience, so a service instance with multiple
 receivers must keep them within that already authorized audience.
 
 - `GET api/a2ui/weaver?host=<selected-id>` returns the instrument's A2UI snapshot.
+- `GET api/a2ui/weaver/events?host=<selected-id>` streams A2UI envelopes in
+  Server-Sent Events. Each connection opens with a fresh `createSurface`
+  for the selected instrument and then receives the same incremental updates
+  as the local WebSocket. Reconnects start from the current state.
 - `POST api/a2ui/weaver/actions?host=<selected-id>` sends the A2UI action
   envelope with the existing `X-Lab-CSRF` header. The receiver returns the
   Lab's action result or its conflict status; the transport never retries
@@ -121,13 +125,24 @@ its current session or engine revision. Concurrent snapshot reads of the same
 surface share one request and a one-second cache. An action invalidates that
 surface's cache. Reading a surface never starts a service.
 
+Close the event stream when the visitor leaves the station. The gateway
+releases the corresponding SSH process when its HTTP client disconnects.
+Each receiver stream lasts up to five minutes and sends a heartbeat during
+idle periods. The browser may reconnect while the station is open. The
+gateway admits up to four streams per host/instrument and twelve in total,
+with no unbounded event backlog. Keep response buffering disabled on the
+existing Home HTTPS route. No event carries an action or retries one.
+
 The HTTP adapter and restricted-agent implementation were qualified locally
 against an actual device-free Weaver session using a local substitute for
 the SSH invocation. The test applied and restored a gain, independently
 read Weaver's revision, and checked stale revision, wrong surface, unselected
-receiver and CSRF rejection. The deployed SSH invocation and a mounted
-Holodeck receiver remain to be qualified. This route supplies snapshots and
-action receipts; it does not yet carry the Lab's live stream.
+receiver and CSRF rejection. The same setup exercised four independent live
+subscriptions, a direct Weaver change received by all four, a projected write
+restoring the original value, denial of an unselected surface and over-capacity
+subscription, and release and fresh state on reconnect. The deployed SSH
+invocation, HTTPS streaming and a mounted Holodeck receiver remain to be
+qualified.
 
 Observed selected Linux receiving evidence is retained in the owning Harmonic
 Lab work record: HTTP stopped-to-ready Spatializer/body startup, guitar reuse,

@@ -45,6 +45,16 @@ class AgentTests(unittest.TestCase):
                     a.dispatch(request)
             connect.assert_not_called()
 
+    def test_projection_stream_rejects_explicit_address_and_unknown_surface(self):
+        with patch.object(a, 'HTTPConnection') as connect:
+            for request in (
+                {'op': 'projection-events', 'service': 'weaver', 'port': 18879},
+                {'op': 'projection-events', 'service': 'guitar'},
+            ):
+                with self.assertRaises(ValueError):
+                    a.stream_projection(request)
+            connect.assert_not_called()
+
     def test_projection_relays_weaver_conflict_as_a_receipt(self):
         response = types.SimpleNamespace(
             status=409,
