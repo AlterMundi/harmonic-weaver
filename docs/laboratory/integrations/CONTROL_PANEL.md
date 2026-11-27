@@ -282,6 +282,20 @@ simulated camera indices on the same session, shared the failure state
 and rejected a stale action. The source preimages are retained under
 `body-camera-index.rollback.previous` in the workstation's launcher state.
 
+Legion adopted take delivery in patch `e38e9cf47c51` at an idle body
+lifecycle boundary. The authorized HarMoCAP stream reopened, the service
+kept the saved configuration and JACK profile, and the old session's
+copy action returned 409. The running session did not have a prepared
+export selected. In the isolated Legion trial, a native Holodeck control
+copied a generated MP4 through the installed GIO adapter and Chromium
+showed its verified result. Repeating the confirmed action reused the
+same delivery. A separate failure test verified an uncertain copy without
+replaying it. The projection offers existing destinations without publishing
+their URIs or artifact paths. The desktop selector continues to register new
+destinations on the workstation. Drive delivery has not been exercised
+against the selected account. The preimages are retained under
+`body-take-copies.rollback.previous` in the launcher's state.
+
 The staged body update combines the cumulative source patch against
 the installed overlay and the 20-file A2UI UI build. An isolated
 loopback process on Legion used the installed Python environment and
