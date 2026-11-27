@@ -28,7 +28,7 @@ def test_router_projection_changes_the_authoritative_stage_and_rejects_stale_wri
         assert client.get("/api/a2ui/router", headers={"origin": "https://other.invalid"}).status_code == 403
         with client.websocket_connect("ws://127.0.0.1/api/a2ui/router/live") as live:
             first = live.receive_json()[0]["createSurface"]
-            data = first["dataModel"]
+            data = first["dataModel"]["confirmed"]
             envelope = {"version": "1.0", "action": {
                 "surfaceId": "router", "name": "setRouteEnabled",
                 "sourceComponentId": control_id("route", "test-route"),
@@ -41,6 +41,50 @@ def test_router_projection_changes_the_authoritative_stage_and_rejects_stale_wri
             change = live.receive_json()
             assert change[0]["updateDataModel"]["value"]["revision"] == data["revision"] + 1
             assert client.post("/api/a2ui/router/actions", json=envelope).status_code == 409
+
+
+def test_router_authors_inactive_scenes_in_the_native_stage():
+    engine, *_ = ready_engine()
+    definition = route("original", voice=0)
+    engine.upsert_scene(scene(routes=[definition]), engine.stage_revision)
+    engine.switch_scene("main", 1, engine.stage_revision)
+    generation = engine.snapshot(("stage",))["stage"]["activation_generation"]
+
+    with TestClient(create_app(engine), base_url="http://127.0.0.1") as client:
+        url = "ws://127.0.0.1/api/a2ui/router/live"
+        with client.websocket_connect(url) as first, client.websocket_connect(url) as second:
+            state = first.receive_json()[0]["createSurface"]["dataModel"]
+            assert second.receive_json()[0]["createSurface"]["dataModel"] == state
+            context = {key: state["confirmed"][key] for key in ("sessionId", "revision")}
+
+            def send(name, source, **fields):
+                return client.post("/api/a2ui/router/actions", json={"version": "1.0", "action": {
+                    "surfaceId": "router", "name": name, "sourceComponentId": source,
+                    "timestamp": "2026-11-27T03:00:00Z", "context": {**context, **fields},
+                }})
+
+            assert send("createScene", "create_scene", sceneName="  ").status_code == 422
+            assert send("createScene", "duplicate_scene", sceneName="Ensayo").status_code == 422
+            assert send("createScene", "create_scene", sceneName=" Ensayo ").status_code == 200
+            assert send("createScene", "create_scene", sceneName="Otro").status_code == 409
+            changes = first.receive_json()
+            assert second.receive_json() == changes
+            assert changes[0]["updateDataModel"]["path"] == "/confirmed"
+            assert any(item.get("text") == "Activar escena · Ensayo"
+                       for item in changes[1]["updateComponents"]["components"])
+            context["revision"] += 1
+            assert send("duplicateScene", "duplicate_scene", sceneName="Copia", sceneId="main", sceneVersion=2).status_code == 409
+            assert send("duplicateScene", "duplicate_scene", sceneName="Copia", sceneId="main", sceneVersion=1).status_code == 200
+            assert first.receive_json() == second.receive_json()
+
+    snapshot = engine.snapshot(("stage", "scenes"))
+    authored = {item["name"]: item for item in snapshot["scenes"]}
+    assert authored["Ensayo"]["routes"] == []
+    assert authored["Copia"]["routes"] == [definition]
+    assert authored["Copia"]["scene_version"] == 1
+    assert authored["Copia"]["scene_id"] != "main"
+    assert snapshot["stage"]["active_scene_id"] == "main"
+    assert snapshot["stage"]["activation_generation"] == generation
 
 
 def test_websocket_handshake_snapshot_and_route_create_event_round_trip() -> None:

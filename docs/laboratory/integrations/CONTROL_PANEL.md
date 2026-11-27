@@ -263,9 +263,13 @@ It remains unselected until enabled in the receiver's ordinary settings.
 The `router` A2UI surface talks to the same Stage factory as the native
 patchbay. It reads the active scene, paused-output status, named scenes
 and active-scene routes. Its typed operations switch scenes or enable
-and disable an existing route against the active Stage revision. The
-full patchbay remains the editor for scene authoring, new routes and
-transforms. On Legion the ordinary launcher moved from stopped to ready,
+and disable an existing route against the active Stage revision. It can
+also create an empty scene or duplicate the active scene without activating
+the result. Stage stores those scenes for the life of the router process.
+The private name draft stays in the individual projection while confirmed
+scene changes reach other open projections. The full patchbay remains the
+editor for new routes and transforms. On Legion the ordinary launcher moved
+from stopped to ready,
 reused its running service, and switched a temporary empty scene through
 A2UI. The native Stage socket confirmed the change and the receiver
 refused the stale action. The test process exited and discarded the
@@ -274,6 +278,17 @@ router from Weaver's table via **Abrir Ruteos**. The table reuses the same
 protected panel and makes availability depend on the selected workstation.
 The saved Legion profile still disables it. The remaining editor operations
 use the native Stage editor.
+
+The November 27 authoring update was applied to the two Stage projection
+files in the existing Legion checkout after checking that the router was
+stopped. A separate loopback Stage process in the installed environment
+confirmed a new scene over the native socket, the same revision on two
+A2UI streams, and rejection of a stale write. The original active-scene
+state was preserved and the qualification process exited. A Chromium
+fixture with Holodeck's renderer also created and duplicated scenes in two
+open views without changing the other view's draft. The saved operator
+profile was not edited. The receiving rollback is the reverse of the
+retained `scene-authoring.patch` in the existing router receiving record.
 
 Home package `b918ea22` and Legion agent `558f3249` select the existing
 protected receiver for the router. The panel offers Ruteos de Weaver

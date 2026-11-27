@@ -27,10 +27,12 @@ def initial_message(surface_id, data, components):
     }}
 
 
-def live_changes(surface_id, before, after):
+def live_changes(surface_id, before, after, *, model_key=None):
     previous_data, previous_components = before
     data, components = after
-    if (data.get("revision") != previous_data.get("revision") or data.keys() != previous_data.keys()
+    if model_key is not None:
+        entries = [(f"/{model_key}", data[model_key])] if data[model_key] != previous_data[model_key] else []
+    elif (data.get("revision") != previous_data.get("revision") or data.keys() != previous_data.keys()
             or data.get("stream") != previous_data.get("stream")):
         entries = [("/", data)]
     else:
@@ -54,7 +56,7 @@ def live_changes(surface_id, before, after):
     return messages
 
 
-async def project(websocket: WebSocket, local_request, surface_id, read, interval):
+async def project(websocket: WebSocket, local_request, surface_id, read, interval, *, model_key=None):
     if not local_request(websocket.headers):
         await websocket.close(code=1008)
         return
@@ -65,7 +67,7 @@ async def project(websocket: WebSocket, local_request, surface_id, read, interva
         while not reader.done():
             current = await asyncio.to_thread(read)
             messages = ([initial_message(surface_id, *current)] if previous is None
-                        else live_changes(surface_id, previous, current))
+                        else live_changes(surface_id, previous, current, model_key=model_key))
             if messages:
                 await asyncio.wait_for(websocket.send_json(messages), timeout=2)
             previous = current
@@ -76,7 +78,7 @@ async def project(websocket: WebSocket, local_request, surface_id, read, interva
         reader.cancel()
 
 
-def event_stream(surface_id, read, interval):
+def event_stream(surface_id, read, interval, *, model_key=None):
     async def events():
         previous = await asyncio.to_thread(read)
         heartbeat = asyncio.get_running_loop().time() + 5
@@ -84,7 +86,7 @@ def event_stream(surface_id, read, interval):
         while True:
             await asyncio.sleep(interval)
             current = await asyncio.to_thread(read)
-            messages = live_changes(surface_id, previous, current)
+            messages = live_changes(surface_id, previous, current, model_key=model_key)
             previous = current
             now = asyncio.get_running_loop().time()
             if messages:

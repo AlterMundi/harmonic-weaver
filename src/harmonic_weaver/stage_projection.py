@@ -1,11 +1,13 @@
 """A2UI controls backed by the headless Weaver Stage."""
 
 from hashlib import sha256
+from time import time_ns
 from typing import Annotated, Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from .a2ui_transport import event_stream, initial_message, local_request, path, project
 from .engine import WeaverError
@@ -16,10 +18,13 @@ ROUTE_LIMIT = 32
 Identity = Annotated[str, Field(min_length=1, max_length=128)]
 
 
-class RouterContext(BaseModel):
+class StageRevision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     sessionId: Identity
     revision: int = Field(ge=0, strict=True)
+
+
+class RouterContext(StageRevision):
     sceneId: Identity
 
 
@@ -33,13 +38,24 @@ class SetRouteEnabled(RouterContext):
     enabled: bool = Field(strict=True)
 
 
+SceneName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class CreateScene(StageRevision):
+    sceneName: SceneName
+
+
+class DuplicateScene(SelectScene):
+    sceneName: SceneName
+
+
 class RouterAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: Literal["selectScene", "setRouteEnabled"]
+    name: Literal["selectScene", "setRouteEnabled", "createScene", "duplicateScene"]
     surfaceId: Literal["router"]
     sourceComponentId: Identity
     timestamp: AwareDatetime
-    context: SelectScene | SetRouteEnabled
+    context: SelectScene | SetRouteEnabled | CreateScene | DuplicateScene
 
 
 class RouterEnvelope(BaseModel):
@@ -57,7 +73,7 @@ def button(components, children, identifier, text, operation, **context):
     components.extend([
         {"id": identifier, "component": "Button", "child": identifier + "_label",
          "action": {"event": {"name": operation, "context": {
-             "sessionId": path("sessionId"), "revision": path("revision"), **context,
+             "sessionId": path("confirmed/sessionId"), "revision": path("confirmed/revision"), **context,
          }}}},
         {"id": identifier + "_label", "component": "Text", "text": text},
     ])
@@ -67,21 +83,33 @@ def stage_view(stage, state, revision):
     active = state["stage"]["active_scene_id"]
     scenes, routes = state["scenes"], state["routes"]
     scene = next((item for item in scenes if item["scene_id"] == active), None)
-    data = {"sessionId": stage.server_stream_id, "revision": revision,
-            "activeScene": scene["name"] if scene else "Sin escena activa",
-            "status": "Salidas en pausa de seguridad" if state["stage"]["panic"]["active"] else "Ruteo disponible"}
+    confirmed = {"sessionId": stage.server_stream_id, "revision": revision,
+                 "activeScene": scene["name"] if scene else "Sin escena activa",
+                 "status": "Salidas en pausa de seguridad" if state["stage"]["panic"]["active"] else "Ruteo disponible"}
+    data = {"confirmed": confirmed, "draft": {"sceneName": ""}}
     children = ["active_scene", "status"]
     components = [
         {"id": "root", "component": "Column", "children": children},
-        {"id": "active_scene", "component": "Text", "text": path("activeScene")},
-        {"id": "status", "component": "Text", "text": path("status")},
+        {"id": "active_scene", "component": "Text", "text": path("confirmed/activeScene")},
+        {"id": "status", "component": "Text", "text": path("confirmed/status")},
     ]
-    for item in scenes[:SCENE_LIMIT]:
+    children.extend(["scene_lifetime", "scene_name"])
+    name = path("draft/sceneName")
+    components.extend([
+        {"id": "scene_lifetime", "component": "Text", "text": "Las escenas nuevas se conservan durante esta sesión de Ruteos."},
+        {"id": "scene_name", "component": "TextField", "label": "Nombre de la nueva escena", "value": name},
+    ])
+    button(components, children, "create_scene", "Crear escena vacía", "createScene", sceneName=name)
+    if scene is not None:
+        button(components, children, "duplicate_scene", "Duplicar escena activa", "duplicateScene",
+               sceneId=active, sceneVersion=scene["scene_version"], sceneName=name)
+    inactive_scenes = sorted((item for item in scenes if item["scene_id"] != active),
+                             key=lambda item: (item["updated_at_us"], item["scene_id"]), reverse=True)
+    for item in inactive_scenes[:SCENE_LIMIT]:
         scene_id = item["scene_id"]
-        if scene_id != active:
-            button(components, children, control_id("scene", scene_id),
-                   "Activar escena · " + item["name"][:100], "selectScene",
-                   sceneId=scene_id, sceneVersion=item["scene_version"])
+        button(components, children, control_id("scene", scene_id),
+               "Activar escena · " + item["name"][:100], "selectScene",
+               sceneId=scene_id, sceneVersion=item["scene_version"])
     for route in routes[:ROUTE_LIMIT]:
         route_id = route["route_id"]
         text = "Desactivar · " if route["enabled"] else "Activar · "
@@ -89,7 +117,7 @@ def stage_view(stage, state, revision):
                text + (route.get("label") or route_id)[:100], "setRouteEnabled",
                sceneId=active, routeId=route_id, routeVersion=route["route_version"],
                enabled=not route["enabled"])
-    if not scenes or len(scenes) > SCENE_LIMIT or len(routes) > ROUTE_LIMIT:
+    if len(inactive_scenes) > SCENE_LIMIT or len(routes) > ROUTE_LIMIT:
         children.append("patchbay")
         components.append({"id": "patchbay", "component": "Text",
                            "text": "Abrí el editor de ruteos para ver o preparar todas las escenas."})
@@ -117,11 +145,11 @@ def create_stage_router(stage):
     @router.get("/events")
     async def events(request: Request):
         check(request)
-        return event_stream(SURFACE, current, .25)
+        return event_stream(SURFACE, current, .25, model_key="confirmed")
 
     @router.websocket("/live")
     async def live(websocket: WebSocket):
-        await project(websocket, local_request, SURFACE, current, .25)
+        await project(websocket, local_request, SURFACE, current, .25, model_key="confirmed")
 
     @router.post("/actions")
     def action(request: Request, envelope: RouterEnvelope):
@@ -151,6 +179,18 @@ def create_stage_router(stage):
                     stage.command("route.update", {"scene_id": ctx.sceneId, "route_id": ctx.routeId,
                                   "expected_route_version": ctx.routeVersion,
                                   "expected_stage_revision": revision, "route": route})
+            elif change.name == "createScene" and isinstance(ctx, CreateScene):
+                if change.sourceComponentId != "create_scene":
+                    raise HTTPException(422, "El control no corresponde a la creación de escenas.")
+                publish_scene(stage, revision, ctx.sceneName)
+            elif change.name == "duplicateScene" and isinstance(ctx, DuplicateScene):
+                if change.sourceComponentId != "duplicate_scene":
+                    raise HTTPException(422, "El control no corresponde a la duplicación de escenas.")
+                scene = next((item for item in state["scenes"] if item["scene_id"] == ctx.sceneId), None)
+                if (ctx.sceneId != state["stage"]["active_scene_id"] or scene is None
+                        or scene["scene_version"] != ctx.sceneVersion):
+                    raise HTTPException(409, "La escena activa cambió.")
+                publish_scene(stage, revision, ctx.sceneName, template=scene)
             else:
                 raise HTTPException(422, "La acción no corresponde al ruteo.")
         except WeaverError as exc:
@@ -160,3 +200,13 @@ def create_stage_router(stage):
         return initial_message(SURFACE, *current())
 
     return router
+
+
+def publish_scene(stage, revision, name, *, template=None):
+    scene = dict(template) if template is not None else {
+        "description": "", "tags": [], "aggregators": [], "routes": [], "transition": {"policy": "reset"},
+    }
+    timestamp = time_ns() // 1000
+    scene.update(scene_id=f"scene-{uuid4().hex}", scene_version=1, name=name,
+                 created_at_us=timestamp, updated_at_us=timestamp)
+    stage.command("scene.upsert", {"scene": scene, "expected_stage_revision": revision})
