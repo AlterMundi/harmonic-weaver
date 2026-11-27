@@ -10,6 +10,49 @@ const mainSurface = selected === "shaper" || selected === "harmocap" ? selected 
 const name = {weaver: "Weaver", shaper: "Shaper", harmocap: "HarMoCAP"}[mainSurface];
 
 type VideoPreview = Playback & {sessionId: string; jobId: string; generation: string};
+type PreparedTake = {sessionId: string; exportId: string; mp4?: string; mkv?: string};
+const mediaId = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
+
+function takeKey(take?: PreparedTake) {
+  return take && [take.sessionId, take.exportId].every(mediaId) ? `${take.sessionId}/${take.exportId}` : "";
+}
+
+function PreparedTakeReview({surface, selection, clear}: {
+  surface: LabSurface; selection: PreparedTake | undefined; clear: () => void;
+}) {
+  const [available, setAvailable] = useState<PreparedTake>();
+  const video = useRef<HTMLVideoElement>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const binding = surface.dataModel.subscribe<PreparedTake>("/preparedTake", setAvailable);
+    setAvailable(binding.value);
+    return () => binding.unsubscribe();
+  }, [surface]);
+  const key = takeKey(available);
+  const preview = key && takeKey(selection) === key && mediaId(available?.mp4) && available.mp4 === selection?.mp4
+    ? a2uiBase + `harmocap/preview/${key}/${available.mp4}` : "";
+  useEffect(() => {
+    if (selection && !preview) clear();
+  }, [preview, selection, clear]);
+  useEffect(() => {
+    setError(false);
+    if (!preview) return;
+    const player = video.current;
+    player?.play().catch(exc => {
+      if (exc.name !== "AbortError" && player?.isConnected) setError(true);
+    });
+    return () => player?.pause();
+  }, [preview]);
+  if (!key || !available) return null;
+  return <section className="harmocap-preview" aria-label="Toma preparada">
+    {preview && <video ref={video} controls playsInline preload="metadata" src={preview}
+      aria-label="Toma preparada" onError={() => setError(true)} />}
+    {error && <p role="status">No se pudo reproducir la toma.</p>}
+    {(["mp4", "mkv"] as const).filter(format => mediaId(available[format])).map(format =>
+      <p key={format}><a href={a2uiBase + `harmocap/take/${key}/${available[format]}/${format}`}>
+        Descargar {format.toUpperCase()}</a></p>)}
+  </section>;
+}
 
 function HarMoCAPPreview({surface}: {surface: LabSurface}) {
   const video = useRef<HTMLVideoElement>(null);
@@ -155,6 +198,8 @@ function Lab() {
   const [watchSpatializer, setWatchSpatializer] = useState(false);
   const [spatializer, setSpatializer] = useState<LabSurface>();
   const [spatialStatus, setSpatialStatus] = useState("");
+  const [take, setTake] = useState<PreparedTake>();
+  const clearTake = useRef(() => setTake(undefined)).current;
   const activeProcessor = useRef<ReturnType<typeof createProcessor> | null>(null);
 
   useEffect(() => {
@@ -167,6 +212,13 @@ function Lab() {
         if (!("action" in message) || busy || !connected) return;
         const instrument = message.action.surfaceId;
         if (instrument !== mainSurface && instrument !== "spatializer") return;
+        if (instrument === "harmocap" && message.action.name === "reviewPreparedTake") {
+          const next = message.action.context?.take as PreparedTake | undefined;
+          if (takeKey(next) && mediaId(next?.mp4)) {
+            setTake(previous => takeKey(previous) === takeKey(next) && previous?.mp4 === next?.mp4 ? undefined : next);
+          }
+          return;
+        }
         const statusFor = instrument === mainSurface ? setStatus : setSpatialStatus;
         busy = true;
         setPending(true);
@@ -204,6 +256,7 @@ function Lab() {
     }, () => {
       connected = false;
       setOnline(false);
+      setTake(undefined);
       setStatus(`Reconectando con ${name}…`);
     });
     return () => {
@@ -232,6 +285,7 @@ function Lab() {
       <a href="./">Laboratorio corporal</a>
       <h1>{name}</h1>
       {mainSurface === "harmocap" && surface && online && <HarMoCAPPreview surface={surface} />}
+      {mainSurface === "harmocap" && surface && online && <PreparedTakeReview surface={surface} selection={take} clear={clearTake} />}
       {mainSurface === "harmocap" && surface && online && <HarMoCAPUpload surface={surface} />}
       <section aria-label={`Controles de ${name}`} aria-busy={pending} inert={pending || !online}>
         {surface && <LabSurfaceView surface={surface} />}

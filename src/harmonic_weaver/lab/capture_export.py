@@ -1,6 +1,7 @@
 """Optional file-video export from sampled capture timeline; originals stay put."""
 import json
 from pathlib import Path
+import re
 from typing import Literal
 import subprocess
 import threading
@@ -337,6 +338,19 @@ class CaptureExports:
             return self.snapshot()
 
     def snapshot(self):return json.loads(json.dumps(dict(self.job)))
+
+    def prepared_media(self, ident=None):
+        job = self.job
+        if job["status"] != "complete" or (ident is not None and ident != job["id"]):
+            return None
+        media = {"exportId": job["id"]}
+        for key, entry in (("mp4", job.get("preview")), ("mkv", job.get("output"))):
+            if key == "mp4" and (entry or {}).get("status") != "complete":
+                continue
+            digest = (entry or {}).get("sha256", "")
+            if isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest):
+                media[key] = digest[:32]
+        return media if len(media) > 1 else None
 
     def cancel(self, *, expected_export_id=_UNSPECIFIED_EXPORT):
         with self.lock:

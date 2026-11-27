@@ -8,6 +8,7 @@ from pydantic import AwareDatetime, Field
 from ..a2ui_transport import event_stream, initial_message, local_request, path, project
 from ..drivers.spatializer import BeaconStateChanged, BeaconStateReader, SPATIALIZER_CONTROLS, SPATIALIZER_MIX_CONTROLS
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, Contract, Number
+from .media import INBOX_FILE_LIMIT
 from .controls import (
     CalibrateVideo, CancelInboxVideo, History, PrepareInboxVideo, OpenSavedVideo, SeekVideo, SelectTrackedSource, SelectVideoPerson, SetFaceFundamental, SetMaster, SetOutputGain,
     SetVideoPlaying, SetVoiceGain, SetVoiceSwitch, StartHostCamera, StartIndexedCamera, StopHostCamera,
@@ -482,8 +483,8 @@ def capture_controls(capture):
 TAKE_STATUS = {"starting": "Preparando", "recording": "En curso", "stopping": "Guardando",
                "failed": "Incompleta", "interrupted": "Interrumpida"}
 EXPORT_STATUS = {"rendering": "Preparando el video…", "cancelling": "Cancelando la preparación…",
-                 "complete": "Video MP4 listo. Podés reproducirlo o descargarlo en Tomas del laboratorio corporal.",
-                 "mkv_ready": "El archivo MKV está listo. Si pediste MP4, revisá su estado en Tomas.",
+                 "complete": "Video MP4 listo.",
+                 "mkv_ready": "El archivo MKV está listo.",
                  "failed": "No se pudo preparar el video. La toma original sigue en el equipo.",
                  "cancelled": "Preparación cancelada. La toma original sigue en el equipo."}
 
@@ -638,6 +639,12 @@ def tracking_surface(state, tracked_sources, saved_videos, camera, capture, inbo
             data.update(take_data)
             components.extend(section)
             children.append("takes")
+            if media := capture.get("prepared_media"):
+                data["preparedTake"] = {"sessionId": data["sessionId"], **media}
+                if "mp4" in media:
+                    children.append("review_prepared_take")
+                    components.extend(button("review_prepared_take", "Abrir o cerrar la toma", "reviewPreparedTake",
+                        revision=False, take=path("preparedTake")))
             if "copies" in capture:
                 copy_data, section = take_copy_controls(capture["copies"], capture["export"]["status"])
                 data.update(copy_data)
@@ -1257,6 +1264,7 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
                 if exports is not None and surface_id == "harmocap":
                     recording["takes"] = capture.recent_takes()
                     recording["export"] = exports.projection(take["id"] for take in recording["takes"])
+                    recording["prepared_media"] = exports.prepared_media(recording["export"]["id"]) if recording["export"]["id"] else None
                     if recording_storage is not None and recording["export"]["status"] in {"complete", "mkv_ready"}:
                         recording["copies"] = recording_storage.projection(recording["export"]["id"])
             presets = store.preset_choices() if surface_id == "weaver" else ()
@@ -1295,12 +1303,40 @@ def router(store: SessionStore, snapshot, spatializer: BeaconStateReader | None,
 
     @endpoints.get("/harmocap/preview/{session_id}/{job_id}/{generation}")
     def preview_harmocap(session_id: str, job_id: str, generation: str):
-        file = (runtime.preview_file(job_id, generation)
-                if runtime is not None and store.state.session_id == session_id else None)
+        if store.state.session_id != session_id:
+            raise HTTPException(404, "La vista previa ya no está disponible.")
+        file = runtime.preview_file(job_id, generation) if runtime is not None else None
+        if file is None:
+            prepared = prepared_artifact(job_id, generation, "mp4")
+            if prepared is not None and 0 < prepared[1].st_size <= INBOX_FILE_LIMIT:
+                file = (*prepared, "video/mp4")
         if file is None:
             raise HTTPException(404, "La vista previa ya no está disponible.")
         path, info, mime = file
         return FileResponse(path, stat_result=info, media_type=mime, headers={
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        })
+
+    def prepared_artifact(export_id, generation, format):
+        if exports is None:
+            return None
+        with exports.lock:
+            media = exports.prepared_media(export_id)
+            if not media or media.get(format) != generation:
+                return None
+            try:
+                file = exports.artifact(export_id, "preview.mp4" if format == "mp4" else "capture.mkv")
+                return file, file.stat()
+            except (OSError, ValueError):
+                return None
+
+    @endpoints.get("/harmocap/take/{session_id}/{export_id}/{generation}/{format}")
+    def download_take(session_id: str, export_id: str, generation: str, format: Literal["mp4", "mkv"]):
+        prepared = prepared_artifact(export_id, generation, format) if store.state.session_id == session_id else None
+        if prepared is None:
+            raise HTTPException(404, "La toma preparada ya no está disponible.")
+        file, info = prepared
+        return FileResponse(file, stat_result=info, filename=f"HarmoCap-{export_id[:8]}.{format}", headers={
             "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
         })
 

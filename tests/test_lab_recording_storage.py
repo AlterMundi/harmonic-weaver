@@ -90,8 +90,12 @@ def test_harmocap_projects_copy_and_verification_through_recording_storage(tmp_p
     artifact_dir.mkdir()
     video = artifact_dir / "preview.mp4"
     video.write_bytes(b"generated sample")
+    master = artifact_dir / "capture.mkv"
+    master.write_bytes(b"generated master")
+    video_digest = hashlib.sha256(video.read_bytes()).hexdigest()
+    master_digest = hashlib.sha256(master.read_bytes()).hexdigest()
     job = {"id": export_id, "status": "complete", "directory": str(artifact_dir), "capture_id": "b" * 32,
-           "preview": {"status": "complete", "sha256": hashlib.sha256(video.read_bytes()).hexdigest()}}
+           "preview": {"status": "complete", "sha256": video_digest}, "output": {"sha256": master_digest}}
     storage.exports.job = storage.exports.jobs[export_id] = job
     surface = "/api/a2ui/harmocap"
 
@@ -107,6 +111,20 @@ def test_harmocap_projects_copy_and_verification_through_recording_storage(tmp_p
             initial = client.get(surface)
             assert "Destino confirmado" in initial.text and folder.as_uri() not in initial.text
             assert str(artifact_dir) not in initial.text
+            model = initial.json()[0]["createSurface"]["dataModel"]
+            assert model["preparedTake"] == {"sessionId": store.state.session_id, "exportId": export_id,
+                                             "mp4": video_digest[:32], "mkv": master_digest[:32]}
+            target = f"{store.state.session_id}/{export_id}"
+            preview = surface + f"/preview/{target}/{video_digest[:32]}"
+            media = client.get(preview, headers={"Range":"bytes=1-4"})
+            assert media.status_code == 206 and media.content == video.read_bytes()[1:5]
+            assert media.headers["content-type"] == "video/mp4"
+            assert client.get(preview + "x").status_code == 404
+            for format, digest, sample in (("mp4", video_digest, video), ("mkv", master_digest, master)):
+                download = client.get(surface + f"/take/{target}/{digest[:32]}/{format}")
+                assert download.status_code == 200 and download.content == sample.read_bytes()
+                assert download.headers["content-disposition"].startswith("attachment;")
+            assert client.get(surface + f"/take/{target}/{video_digest[:32]}/mkv").status_code == 404
             assert send(client, "copyTakeExport", "copy_take", destination=["c" * 32], format=["mp4"]).status_code == 422
             assert send(client, "copyTakeExport", "copy_take", exportId="d" * 32,
                         destination=[destination], format=["mp4"]).status_code == 409
@@ -128,6 +146,9 @@ def test_harmocap_projects_copy_and_verification_through_recording_storage(tmp_p
             assert client.get("/api/lab/controls").json()["take_copies"]["deliveries"][0]["status"] == "complete"
             assert [call["action"] for call in desktop.calls] == ["pick", "copy", "verify"]
             assert len(list(folder.iterdir())) == 1 and video.read_bytes() == b"generated sample"
+            storage.exports.job = {"status":"idle"}
+            assert client.get(preview).status_code == 404
+            assert client.get(surface + f"/take/{target}/{video_digest[:32]}/mp4").status_code == 404
     finally:
         store.close()
 
