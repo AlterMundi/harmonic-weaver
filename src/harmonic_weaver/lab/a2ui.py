@@ -1841,6 +1841,18 @@ def spatializer_surface(state):
             {"id": "master_label", "component": "Text", "text": path("masterLabel")},
             {"id": "mix_label", "component": "Text", "text": path("mixLabel")},
         ])
+    if recording := state.get("recording"):
+        data["recordingStatus"] = {
+            "idle": "Sin grabación activa",
+            "pending": "Esperando confirmación de la grabación",
+            "recording": "Grabando la salida de Spatializer",
+            "paused": "Grabación en pausa",
+            "unavailable": "El grabador no está disponible",
+            "unknown": "Grabación sin confirmar",
+        }[recording]
+        children.append("spatializer_recording")
+        components.append({"id": "spatializer_recording", "component": "Text",
+                           "text": path("recordingStatus")})
     routing = state.get("routing")
     if routing is not None:
         connection = {"connected": "Conectada", "partial": "Conexión parcial", "disconnected": "Sin conexión"}
@@ -1980,6 +1992,8 @@ def spatializer_router(spatializer: BeaconStateReader | None, local_request, spa
             projected["presets"] = presets.choices()
         if routing is not None:
             projected["routing"] = routing.read() if refresh_routing else routing.current()
+        if spatializer is not None and spatializer.observe_recorder:
+            projected.setdefault("recording", "unknown")
         return projected
 
     def spatializer_state():

@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+from secrets import token_hex
 import socket
 import stat
 import subprocess
@@ -19,6 +20,9 @@ from harmonic_weaver.contract_codec import decode_bundle, encode_bundle, encode_
 
 SPATIALIZER_CONTRACT_ID = "eaad56d9081d01c4a63646e0055b37b7"
 NATURE_PATH = "/beacon/nature/load"
+RECORDING_REQUEST = "/beacon/recording/v1/request"
+RECORDING_STATUS = "/beacon/recording/v1/status"
+RECORDER_STATES = ("unavailable", "idle", "pending", "recording", "paused")
 SPATIALIZER_CONTROLS = {
     "nature": ("/beacon/nature/gain", 0., 1.),
     "master": ("/beacon/master", 0., 2.),
@@ -245,7 +249,7 @@ def _snapshot(sock, host, port, expected_contract_id, timeout, before_dump=None,
 class BeaconStateReader:
     """Use one sender port per Lab process and limit traffic to one refresh per second."""
 
-    def __init__(self, port: int):
+    def __init__(self, port: int, *, observe_recorder=False):
         if not 1 <= port <= 65535:
             raise ValueError("Invalid Spatializer OSC port")
         self._port = port
@@ -254,6 +258,28 @@ class BeaconStateReader:
         self._checked_at = float("-inf")
         self._result: dict[str, Any] | None = None
         self._unanswered_stream: str | None = None
+        self.observe_recorder = observe_recorder
+        self._recording_retry: tuple[str, float] | None = None
+
+    def _recording_state(self, stream):
+        retry = self._recording_retry
+        if retry is not None and retry[0] == stream and time.monotonic() < retry[1]:
+            return "unknown"
+        challenge = token_hex(8)
+
+        def matching(items):
+            return any(address == RECORDING_STATUS and len(args) == 3 and args[:2] == [stream, challenge]
+                       and args[2] in RECORDER_STATES for address, args in items)
+
+        try:
+            self._socket.send(encode_message(RECORDING_REQUEST, [stream, challenge]))
+            reply = _receive_matching(self._socket, matching, time.monotonic() + .2)
+        except (OSError, ValueError):
+            # Keep mix controls usable on an older engine, or during packet loss.
+            self._recording_retry = (stream, time.monotonic() + 5)
+            return "unknown"
+        self._recording_retry = None
+        return next(args[2] for address, args in reply if matching([(address, args)]))
 
     def _before_dump(self, stream: str):
         if stream == self._unanswered_stream:
@@ -286,6 +312,8 @@ class BeaconStateReader:
                                  self._observe_late_dump)
             self._unanswered_stream = None
             self._result = snapshot["dump"]
+            if self.observe_recorder:
+                self._result["recording"] = self._recording_state(self._result["stream_id"])
         except (OSError, RuntimeError, ValueError):
             self._result = None
         self._checked_at = time.monotonic()

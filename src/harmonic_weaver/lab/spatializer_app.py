@@ -15,7 +15,7 @@ from .spatializer_presets import SpatializerPresets
 
 def create_spatializer_app(osc_port: int, *, writable: bool = False, sample_root: Path | None = None,
                            preset_dir: Path | None = None, routing: SpatializerRoutingReader | None = None) -> FastAPI:
-    reader = BeaconStateReader(osc_port)
+    reader = BeaconStateReader(osc_port, observe_recorder=True)
 
     @asynccontextmanager
     async def lifespan(_app):

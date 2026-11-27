@@ -277,6 +277,26 @@ Legion SSH reported no network route. Deployment requires the matched
 Lab, fixed receiver, gateway and Spatializer helper `bea8bfb`.
 Physical audio verification remains pending.
 
+### Spatializer recorder observation
+
+The private standalone adapter reads the recorder from SuperCollider
+after a confirmed mix snapshot. A versioned optional query matches both
+the current stream and a fresh challenge. The web and Three.js table
+show idle, pending, recording, paused or unavailable. Pending is
+distinct from a running recorder and a lost reply is shown as
+unconfirmed. The existing 68-value OSC mix snapshot remains unchanged.
+The native recorder's running status does not establish that a finished
+file is closed or readable.
+
+In an isolated Chromium run, both views observed idle, pending,
+recording, paused and idle from the same OSC simulator. Tests rejected
+mismatched streams and challenges and verified missing recorder
+capability does not affect the mix. The qualification invoked no
+recording commands and created no audio file. Explicit recorder
+start and stop still belong to the existing local interface. The
+native engine extension `ffb4235` and adapter await receiving
+qualification on Legion.
+
 ## HarMoCAP capture and export profiles
 
 The qualified HarMoCAP source projects the existing capture-profile library

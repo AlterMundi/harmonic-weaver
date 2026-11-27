@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from pydantic import Field, model_validator
 
-from ..drivers.spatializer import NATURE_PATH, SPATIALIZER_CONTROLS, mix_revision, nature_revision
+from ..drivers.spatializer import NATURE_PATH, SPATIALIZER_CONTROLS, RECORDER_STATES, mix_revision, nature_revision
 from .contracts import FACE_HOME_HZ, FACE_MAX_HZ, AlgorithmSettings, BodyVolumeSettings, Contract, Identifier, MappingTerm, Number, Preset, Route, VoiceParameter, ZoneSettings
 from .recording_storage import CopyBusy, SaveRequest
 from .routing import signal_catalog
@@ -790,7 +790,8 @@ def spatializer_controls(dump, *, writable, samples=None):
                  "selected": next((key for key, path in choices.items() if str(path) == sample_path), None),
                  "choices": [{"id":key,"label":" ".join(path.stem.split())[:100] or "Muestra"}
                              for key, path in sorted(choices.items(), key=lambda item: item[1].name.casefold())]}
-    return {
+    recording = dump.get("recording") if dump else None
+    state = {
         "confirmed": confirmed,
         "writable": confirmed and writable,
         "stream": dump["stream_id"] if confirmed else None,
@@ -798,3 +799,6 @@ def spatializer_controls(dump, *, writable, samples=None):
         "controls": observed if confirmed else {},
         "nature": layer,
     }
+    if recording is not None:
+        state["recording"] = recording if recording in RECORDER_STATES else "unknown"
+    return state

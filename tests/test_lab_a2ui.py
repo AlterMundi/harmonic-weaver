@@ -940,6 +940,8 @@ def test_spatializer_band_writes_require_opt_in_and_osc_readback(tmp_path, stand
                         *(encode_message(field, [value]) for field, value in values.items()),
                         encode_message("/beacon/state/end", ["stream", seq]),
                     ])
+                elif operation == "/beacon/recording/v1/request":
+                    continue  # Legacy recorder status is not implemented by this fixture.
                 else:
                     assert operation in {address, band_gain, band_solo}
                     writes.append((operation, args))
@@ -1047,6 +1049,8 @@ def test_nature_layer_is_confirmed_and_private(tmp_path):
                     if pending is not None:
                         values[NATURE_PATH], pending = pending, None
                         sequence += 1
+                elif operation == "/beacon/recording/v1/request":
+                    continue  # Legacy recorder status is not implemented by this fixture.
                 else:
                     writes.append((operation, args))
                     if operation == NATURE_PATH:
@@ -1148,6 +1152,8 @@ def test_spatializer_presets_use_the_confirmed_mix_and_existing_disk_library(tmp
                         *(encode_message(field, [value]) for field, value in values.items()),
                         encode_message("/beacon/state/end", ["stream", sequence]),
                     ]), peer)
+                elif message == "/beacon/recording/v1/request":
+                    continue
                 elif message == "/beacon/reset":
                     assert commands == [("/beacon/reset", [])]
                     writes.append(commands)
@@ -1561,3 +1567,77 @@ def test_spatializer_observes_routing_separately_from_engine_and_hides_port_ids(
         assert physical == {key: value for key, value in status.items() if key != "private_port"}
         assert len(calls) == 1
         assert calls[0][-3:] == ["--output", "r24", "--routing-status"]
+
+
+def test_spatializer_recording_readback_uses_matching_stream_and_challenge():
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from harmonic_weaver.contract_codec import decode_bundle, encode_bundle, encode_message
+    from harmonic_weaver.drivers.spatializer import RECORDING_REQUEST, RECORDING_STATUS, SPATIALIZER_CONTRACT_ID
+    from harmonic_weaver.lab.spatializer_app import create_spatializer_app
+
+    finished = Event()
+    state = {"stream": "first", "recorder": "pending", "reply": True}
+    requests = []
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as osc, ThreadPoolExecutor(1) as worker:
+        osc.bind(("127.0.0.1", 0))
+        osc.settimeout(.1)
+
+        def serve():
+            while not finished.is_set():
+                try:
+                    packet, peer = osc.recvfrom(1024)
+                except TimeoutError:
+                    continue
+                [(address, args)] = decode_bundle(packet)
+                stream = state["stream"]
+                contract = SPATIALIZER_CONTRACT_ID
+                if address == "/beacon/hello/request":
+                    osc.sendto(encode_message("/beacon/hello", ["beacon-spatial", stream, "1.0.0", "test", contract, 1]),
+                               peer)
+                elif address == "/beacon/state":
+                    osc.sendto(encode_bundle([
+                        encode_message("/beacon/state/begin", [stream, 1, contract]),
+                        encode_message("/beacon/master", [1.0]),
+                        encode_message("/beacon/mix", [.5]),
+                        encode_message("/beacon/state/end", [stream, 1]),
+                    ]), peer)
+                else:
+                    assert address == RECORDING_REQUEST, "a read opened a path that mutates the engine"
+                    observed_stream, token = args
+                    assert observed_stream == stream and len(token) == 16
+                    requests.append(token)
+                    # Reject a delayed receipt from another recording observation.
+                    osc.sendto(encode_message(RECORDING_STATUS, [stream, "0" * 16, "recording"]), peer)
+                    osc.sendto(encode_message(RECORDING_STATUS, ["different", token, "recording"]), peer)
+                    if state["reply"]:
+                        osc.sendto(encode_message(RECORDING_STATUS, [stream, token, state["recorder"]]), peer)
+
+        server = worker.submit(serve)
+        try:
+            app = create_spatializer_app(osc.getsockname()[1])
+            with TestClient(app, base_url="http://127.0.0.1") as client:
+                address = "/api/a2ui/spatializer"
+                with client.websocket_connect(f"ws://127.0.0.1{address}/live") as live:
+                    first = live.receive_json()[0]["createSurface"]["dataModel"]
+                    assert first["recordingStatus"] == "Esperando confirmación de la grabación"
+                    state["recorder"] = "recording"
+                    assert live.receive_json()[0]["updateDataModel"]["value"] == "Grabando la salida de Spatializer"
+
+                state["reply"] = False
+                state["stream"] = "older"
+                import time
+                time.sleep(1.05)
+                unknown = client.get(address).json()[0]["createSurface"]["dataModel"]
+                assert unknown["recordingStatus"] == "Grabación sin confirmar"
+                assert unknown["status"] == "Estado del motor confirmado"
+                assert client.get("/health").status_code == 200
+                time.sleep(1.05)
+                assert client.get(address).json()[0]["createSurface"]["dataModel"]["recordingStatus"] == "Grabación sin confirmar"
+                assert len(set(requests)) == len(requests) == 3
+        finally:
+            finished.set()
+        server.result()
