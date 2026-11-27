@@ -307,9 +307,24 @@ existing bounded range adapter. Two Three.js frames changed in the native
 worktable; the web download matched the original bytes. Switching away
 from the prepared export removed the players and invalidated its URL.
 The live session had no export selected, so positive playback through
-the installed protected path still awaits a receiving clip. Direct
-downloads use the workstation web projection. The body preimages are
+the installed protected path still awaits a receiving clip. The body preimages are
 under `body-take-playback.rollback.previous` in the launcher's state.
+
+Prepared-take downloads use the same authenticated surface and selected
+workstation. Gateway `2e99086a4a71`, Legion agent `156c5a1914a6` and
+Holodeck `c90201a588ae` add this path. It streams an exact current MP4 or
+MKV from the body owner, pins the session and export digest, and accepts
+at most 512 MiB, one active download per workstation and two in total.
+The gateway applies backpressure, closes its receiver on disconnect and
+withholds the last chunk until the receiver confirms completion. Transfers
+over the limit can use the workstation web projection. The isolated
+qualification downloaded the MP4 from the native Three.js table,
+verified a 6 MiB transfer through the same code and read 404 for a stale
+export and another workstation. The installed fixed receiver returned 404
+for an unbound take, anonymous HTTPS returned 401 and the body service
+remained ready. No live export was downloaded. The preceding agent
+executable is retained as `harmonic-lab-agent.take-download.rollback`;
+gateway `a55c473f5949` and Holodeck `b1eb5c79f533` are the prior packages.
 
 The staged body update combines the cumulative source patch against
 the installed overlay and the 20-file A2UI UI build. An isolated
