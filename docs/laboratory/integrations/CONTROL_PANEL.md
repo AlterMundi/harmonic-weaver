@@ -163,11 +163,28 @@ Legion accepted the updated Guitar controller and restricted agent on
 credential against the fixed agent and received installed readiness, the
 Guitar snapshot and the first live event. The installed agent SHA-256 is
 `69714a51a39518b7e0eaee4760c39b5f260412a6189f48c5cc4b3e82febbf857`.
-The exact predecessor remains beside the installed agent. The protected
-Home package and its explicit per-host projection selection are separate
-receiving updates. The prepared package preserves the deployed workshop
-path and instrument deep link, explicit request acknowledgment, and the
-existing voice input setting.
+The exact predecessor remains beside the installed agent.
+
+Home deployment `harmonic-lab-a2ui-guitar-c8bea0b6` completed in the
+existing protected service. The package digest begins `c8bea0b6` and
+the immediate rollback digest begins `c262142c`. The protected App and the
+public navigation alias retain their existing identities and audiences.
+The active operator profile enables only the Guitar projection on Legion.
+The package keeps the workshop path and instrument deep link, explicit
+request acknowledgment, and the existing voice-input setting.
+
+The installed Home process read Legion through its restricted SSH route.
+At 02:31 UTC it reported Guitar ready and both audio and body stopped.
+The backend returned the Guitar A2UI 1.0 snapshot and first live event
+from the controller with the source-bound model version beginning
+`750753c3`. It refused a Guitar write and hid unselected Weaver. The
+public HTTPS boundary refused an anonymous Guitar read. In Chromium a
+station fixture attached the actual Holodeck Guitar candidate to that
+installed backend. It displayed the disconnected USB status, mounted the
+projection in place of the iframe and closed it without write requests.
+The protected service denied the temporary CompAII reader under the
+existing paired-human audience. The installed room, paired-human HTTPS
+stream and model asset loading remain to be qualified.
 
 Close the event stream when the visitor leaves the station. The gateway
 releases the corresponding SSH process when its HTTP client disconnects.
@@ -185,8 +202,8 @@ receiver and CSRF rejection. The same setup exercised four independent live
 subscriptions, a direct Weaver change received by all four, a projected write
 restoring the original value, denial of an unselected surface and over-capacity
 subscription, and release and fresh state on reconnect. The deployed SSH
-invocation, HTTPS streaming and a mounted Holodeck receiver remain to be
-qualified.
+invocation is qualified for Guitar. The remaining instruments still need
+receiving qualification.
 
 Observed selected Linux receiving evidence is retained in the owning Harmonic
 Lab work record: HTTP stopped-to-ready Spatializer/body startup, guitar reuse,
