@@ -45,6 +45,7 @@ async function submit(req,res,state){
 // Voice takes (mobile recorder): one mono 16-bit PCM WAV per request, metadata in the query string.
 function slug(s){return String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,32);}
 function dirBytes(d){let n=0;try{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);n+=e.isDirectory()?dirBytes(p):fs.statSync(p).size;}}catch{}return n;}
+function num3(q,keys){const o={};let any=false;for(const k of keys){const v=Number(q.get(k));if(q.get(k)!==null&&Number.isFinite(v)){o[k]=v;any=true;}}return any?o:null;}
 function wavInfo(b){
  if(b.length<44||b.toString('ascii',0,4)!=='RIFF'||b.toString('ascii',8,12)!=='WAVE'||b.toString('ascii',12,16)!=='fmt ')return null;
  const fmt=b.readUInt16LE(20),ch=b.readUInt16LE(22),sr=b.readUInt32LE(24),bits=b.readUInt16LE(34);
@@ -59,7 +60,7 @@ async function voz(req,res,u,state){
  if(!/^audio\/(wav|x-wav|wave)\b/.test(req.headers['content-type']||''))return send(res,415,{message:'Se espera audio WAV.'});
  const q=u.searchParams,person=slug(q.get('person')),take=q.get('take')||'',attempt=Number(q.get('attempt')||1);
  if(!person)return send(res,422,{message:'Falta quién graba.'});
- if(!/^(vocal-[aeiou]-[1-9]|frase-[1-9])$/.test(take)||!Number.isInteger(attempt)||attempt<1||attempt>99)return send(res,422,{message:'Toma no válida.'});
+ if(!/^(vocal-[aeiou]-[1-9]|frase-[1-9]|dom-[a-z0-9]{1,16}(?:-[a-z0-9]{1,16}){0,3})$/.test(take)||!Number.isInteger(attempt)||attempt<1||attempt>99)return send(res,422,{message:'Toma no válida.'});
  let raw;try{raw=await body(req,WAV_LIMIT);}catch(e){return send(res,e.code||400,{message:e.message});}
  const info=wavInfo(raw);if(!info)return send(res,422,{message:'El audio no es un WAV mono de 16 bits válido.'});
  const root=path.join(state,'escucha','voz');
@@ -72,7 +73,9 @@ async function voz(req,res,u,state){
  const meta={schema:'compaii.escucha-voz/v1',file:name,sha256:sha,received_at,person:String(q.get('person')).slice(0,64),person_dir:person,take,attempt,
   target:String(q.get('target')||'').slice(0,16),text:q.get('text')?String(q.get('text')).slice(0,200):null,session:String(q.get('session')||'').slice(0,64),
   client_time:String(q.get('client_time')||'').slice(0,40),declared_sample_rate:Number(q.get('sample_rate'))||null,native_sample_rate:Number(q.get('native_sample_rate'))||null,
-  peak:Number(q.get('peak'))||null,wav:info,identity:who.actor||null,identity_error:who.error||null,user_agent:String(req.headers['user-agent']||'').slice(0,300)};
+  peak:Number(q.get('peak'))||null,
+  protocol:/^[a-z0-9-]{1,32}$/.test(q.get('protocol')||'')?q.get('protocol'):null,step:/^[0-9]{1,3}$/.test(q.get('step')||'')?Number(q.get('step')):null,
+  label:q.get('label')?String(q.get('label')).slice(0,120):null,client_f0:num3(q,['f0_lo','f0_med','f0_hi','voiced']),wav:info,identity:who.actor||null,identity_error:who.error||null,user_agent:String(req.headers['user-agent']||'').slice(0,300)};
  fs.appendFileSync(path.join(dir,'tomas.jsonl'),JSON.stringify(meta)+'\n',{mode:0o600});
  return send(res,201,{ok:true,file:name,received_at,actor:who.actor?who.actor.name||who.actor.ref:null});
 }
