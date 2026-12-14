@@ -1,6 +1,7 @@
 'use strict';
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),{spawn}=require('node:child_process'),crypto=require('node:crypto');
 const {once}=require('node:events');
+const escucha=require('./escucha.js');
 const root=__dirname,state=process.env.STATE_DIR;
 const assets=fs.existsSync(path.join(root,'index.html'))?root:path.dirname(root);
 const csrf=crypto.randomBytes(24).toString('hex');
@@ -587,6 +588,7 @@ const server=http.createServer(async(req,res)=>{
  const route=u.pathname.replace(/^\/taller-[a-z0-9-]{1,32}(?=\/)/,'');
  if(route==='/health'){res.end('{"ok":true}');return;}
  try{
+  if(route==='/escucha'||route.startsWith('/escucha/'))return await escucha.handle(req,res,route,assets,state);
   const preview=/^\/api\/a2ui\/harmocap\/preview\/([a-f0-9]{32})\/([a-f0-9]{32})\/([a-f0-9]{32})$/.exec(route);
   if(preview&&req.method==='GET')return await sendPreview(req,res,u,...preview.slice(1));
   const take=/^\/api\/a2ui\/harmocap\/take\/([a-f0-9]{32})\/([a-f0-9]{32})\/([a-f0-9]{32})\/(mp4|mkv)$/.exec(route);
