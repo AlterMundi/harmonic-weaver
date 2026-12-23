@@ -1,5 +1,7 @@
 # Desarrollo del laboratorio
 
+Leer [NORTE.md](NORTE.md), el mapa de este proyecto, antes de planificar, revisar o dictaminar.
+
 Preferencia explícita de Nicolás, 2026-10-04: este proyecto está en desarrollo.
 Trabajar en `~/Projects/harmonic-weaver` e integrar continuamente en `main`.
 No acumular PRs ni crear workspaces, instalaciones dev, puertos o estados separados
